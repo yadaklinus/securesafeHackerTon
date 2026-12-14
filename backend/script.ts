@@ -30,7 +30,7 @@ async function main() {
             startWhatsAppWebClient();
         }
 
-        const PORT = env.PORT || 3000;
+        const PORT = env.PORT || 3140;
         app.listen(PORT, () => {
             console.log(`\x1b[32m✔ Server listening on http://localhost:${PORT}\x1b[0m`);
             console.log(`\x1b[36m✔ Environment: ${env.NODE_ENV}\x1b[0m\n`);
