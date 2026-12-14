@@ -3,6 +3,7 @@ import {
     markDispatched,
     markRiderArrived,
     raiseDispute,
+    submitDisputeEvidence,
     resolveDispute,
     listDisputes
 } from '@/api/v1/dispute/disputeController';
@@ -14,6 +15,7 @@ router.use(authMiddleware);
 
 router.post('/deals/:reference/dispatch', markDispatched);
 router.post('/deals/:reference/rider-arrived', markRiderArrived);
+router.post('/deals/:reference/evidence', submitDisputeEvidence);
 router.post('/', raiseDispute);
 router.get('/', listDisputes);
 router.post('/:id/resolve', requireRole(['ADMIN', 'SUPER_ADMIN']), resolveDispute);

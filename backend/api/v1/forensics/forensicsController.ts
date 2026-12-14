@@ -1,8 +1,19 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import prisma from '@/lib/prisma';
-import { deterministicHash, generateRef } from '@/lib/crypto';
+import { generateRef } from '@/lib/crypto';
+import { normalizePhone } from '@/lib/magicLink';
 import { ForensicsProvider } from '@/services/forensicsProvider';
+
+/**
+ * Match the WhatsApp bot's canonical indicator format so a number reported in
+ * the bot (`234803...`) is also found when checked from the web (`0803...`).
+ */
+function canonicalIndicator(indicatorType: string, value: string): string {
+    if (indicatorType === 'PHONE') return normalizePhone(value);
+    if (indicatorType === 'SOCIAL_HANDLE') return value.trim().replace(/^@/, '');
+    return value.trim().toLowerCase();
+}
 
 export const scanUrlSchema = z.object({
     url: z.string().min(4).max(2048),
@@ -29,14 +40,9 @@ export const checkIndicatorSchema = z.object({
 export const reportScammerSchema = z.object({
     indicatorType: z.enum(['PHONE', 'BANK_ACCOUNT', 'DOMAIN', 'SOCIAL_HANDLE']),
     value: z.string().min(3).max(255),
-    reason: z.string().min(5).max(500)
+    reason: z.string().min(5).max(500),
+    reportedName: z.string().trim().min(1).max(120).optional()
 });
-
-function maskIndicator(value: string): string {
-    const trimmed = value.trim();
-    if (trimmed.length <= 5) return '***';
-    return `${trimmed.slice(0, 4)}***${trimmed.slice(-3)}`;
-}
 
 export async function scanUrl(req: Request, res: Response) {
     const parsed = scanUrlSchema.safeParse(req.body);
@@ -142,7 +148,8 @@ export async function checkIndicator(req: Request, res: Response) {
     }
 
     try {
-        const result = await ForensicsProvider.checkCrowdLedger(parsed.data.indicatorType, parsed.data.value);
+        const value = canonicalIndicator(parsed.data.indicatorType, parsed.data.value);
+        const result = await ForensicsProvider.checkCrowdLedger(parsed.data.indicatorType, value);
         return res.status(200).json({ status: 'OK', data: result });
     } catch {
         return res.status(500).json({ status: 'ERROR', message: 'Failed to check scammer ledger.' });
@@ -155,35 +162,65 @@ export async function reportScammer(req: Request, res: Response) {
         return res.status(400).json({ status: 'ERROR', message: 'Validation failed', errors: parsed.error.issues });
     }
 
-    const { indicatorType, value, reason } = parsed.data;
-    const hash = deterministicHash(`${indicatorType}:${value.trim().toLowerCase()}`);
-    if (!hash) {
-        return res.status(400).json({ status: 'ERROR', message: 'Invalid indicator value.' });
-    }
-
+    const { indicatorType, reason, reportedName } = parsed.data;
+    const value = canonicalIndicator(indicatorType, parsed.data.value);
     try {
-        const report = await prisma.scamReport.upsert({
-            where: { indicatorHash: hash },
-            create: {
-                indicatorType,
-                indicatorHash: hash,
-                maskedValue: maskIndicator(value),
-                reason,
-                reportCount: 1,
-                reporterId: req.user?.id
-            },
-            update: {
-                reportCount: { increment: 1 },
-                reason
-            }
-        });
+        // Use the same anti-spam ledger as the WhatsApp bot so one account cannot
+        // flood the ledger, then enrich the record with the optional alias.
+        const reporterPhone =
+            req.user?.phone || req.user?.whatsappId || `web:${req.user?.id || 'anon'}`;
+        const { report } = await ForensicsProvider.submitAntiSpamReport(
+            indicatorType,
+            value,
+            reporterPhone,
+            reason
+        );
+
+        const saved = reportedName
+            ? await prisma.scamReport.update({
+                  where: { id: report.id },
+                  data: { reportedName }
+              })
+            : report;
 
         return res.status(201).json({
             status: 'OK',
             message: 'Scammer indicator recorded in Crowd Scammer Ledger.',
-            data: report
+            data: saved
         });
-    } catch {
+    } catch (error: any) {
+        const message = String(error?.message || '');
+        if (message.includes('already reported')) {
+            return res.status(429).json({ status: 'ERROR', message });
+        }
+        if (message.includes('suspended')) {
+            return res.status(403).json({ status: 'ERROR', message });
+        }
         return res.status(500).json({ status: 'ERROR', message: 'Failed to submit scam report.' });
+    }
+}
+
+export async function listRecentReports(req: Request, res: Response) {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 25);
+    try {
+        const reports = await prisma.scamReport.findMany({
+            take: limit,
+            orderBy: [{ isConfirmed: 'desc' }, { createdAt: 'desc' }],
+            select: {
+                id: true,
+                indicatorType: true,
+                maskedValue: true,
+                reportedName: true,
+                reason: true,
+                reportCount: true,
+                verifiedCount: true,
+                unverifiedCount: true,
+                isConfirmed: true,
+                createdAt: true
+            }
+        });
+        return res.status(200).json({ status: 'OK', data: reports });
+    } catch {
+        return res.status(500).json({ status: 'ERROR', message: 'Failed to load recent scam reports.' });
     }
 }

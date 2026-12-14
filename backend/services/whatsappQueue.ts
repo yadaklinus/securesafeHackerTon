@@ -3,6 +3,7 @@ import { Queue, Worker } from 'bullmq';
 import prisma from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { generateRef } from '@/lib/crypto';
+import { createLoginLink, LOGIN_LINK_TTL_MINUTES, phoneVariants } from '@/lib/magicLink';
 import { ForensicsProvider } from '@/services/forensicsProvider';
 import { EscrowProvider } from '@/services/escrowProvider';
 import { DisputeProvider } from '@/services/disputeProvider';
@@ -30,7 +31,8 @@ const MAIN_MENU_TEXT =
     `*3.* 🏪 Sell & Get Paid (30-Sec Setup / My Links)\n` +
     `*4.* 🔗 Create a Product Payment Link\n` +
     `*5.* 📦 My Orders & Deliveries\n` +
-    `*6.* 🔐 Set or Change My 4-Digit Release PIN`;
+    `*6.* 🔐 Set or Change My 4-Digit Release PIN\n` +
+    `*7.* 💻 Open My Web Dashboard`;
 
 function getRedisConnectionConfig() {
     const url = new URL(process.env.REDIS_URL || 'redis://localhost:6379');
@@ -95,6 +97,21 @@ export async function enqueueWhatsAppEvent(payload: any): Promise<void> {
         logger.warn('Redis/BullMQ unavailable; processing WhatsApp event inline', { error: error.message });
         await processWhatsAppPayload(payload);
     }
+}
+
+async function buildPinSetupLink(phone: string): Promise<string> {
+    const normalizedPhone = normalizeNgPhone(phone);
+    const token = crypto.randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    await prisma.pinSetupToken.create({
+        data: {
+            tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+            phone: normalizedPhone,
+            expiresAt
+        }
+    });
+    const baseUrl = (process.env.WEB_APP_URL || process.env.APP_BASE_URL || 'https://secureship.ng').replace(/\/$/, '');
+    return `${baseUrl}/pin/setup#token=${encodeURIComponent(token)}`;
 }
 
 async function sendMainMenu(replyTo: string, userKey: string) {
@@ -931,65 +948,6 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                     continue;
                 }
 
-                // --- Personal 4-Digit Release PIN Setup ---
-                if (session.step === 'PIN_SETUP_FIRST') {
-                    if (!/^\d{4}$/.test(textBody)) {
-                        await WhatsAppService.sendInteractiveCard(replyTo, `Enter exactly 4 digits for your release PIN. Example: \`4829\`.`);
-                        continue;
-                    }
-                    if (/^(\d)\1{3}$/.test(textBody) || /^(0123|1234|4321|3210|1111|2222|3333|4444|5555|6666|7777|8888|9999)$/.test(textBody)) {
-                        await WhatsAppService.sendInteractiveCard(replyTo, `That PIN is too easy to guess. Choose another 4-digit PIN.`);
-                        continue;
-                    }
-                    await setBotSession(userKey, 'PIN_SETUP_CONFIRM', { pendingPin: textBody });
-                    await WhatsAppService.sendInteractiveCard(replyTo, `Confirm your 4-digit release PIN by sending it again.`);
-                    continue;
-                }
-
-                if (session.step === 'PIN_SETUP_CONFIRM') {
-                    if (!/^\d{4}$/.test(textBody)) {
-                        await WhatsAppService.sendInteractiveCard(replyTo, `Confirm by sending exactly 4 digits. Reply \`0\` to cancel.`);
-                        continue;
-                    }
-                    if (textBody !== session.data.pendingPin) {
-                        await WhatsAppService.sendInteractiveCard(replyTo, `PINs do not match. Send \`0\` to cancel, or enter a new 4-digit PIN to start again.`);
-                        await setBotSession(userKey, 'PIN_SETUP_FIRST', {});
-                        continue;
-                    }
-
-                    const personalPin = EscrowProvider.createPersonalPin(textBody);
-                    const placeholderEmail = `${from.replace(/\D/g, '')}@wa.secureship.ng`;
-                    let user = await prisma.user.findFirst({
-                        where: { OR: [{ phone: from }, { whatsappId: from }, { email: placeholderEmail }] }
-                    });
-                    if (!user) {
-                        const uniqueSuffix = crypto.randomBytes(3).toString('hex');
-                        user = await prisma.user.create({
-                            data: {
-                                username: `buyer_${from.slice(-4)}_${uniqueSuffix}`,
-                                email: placeholderEmail,
-                                phone: from,
-                                whatsappId: from,
-                                passwordHash: crypto.randomBytes(32).toString('hex'),
-                                tier: 'SMART_USER'
-                            }
-                        });
-                    }
-                    await prisma.user.update({
-                        where: { id: user.id },
-                        data: {
-                            releasePinHash: personalPin.hash,
-                            releasePinSalt: personalPin.salt
-                        }
-                    });
-                    await clearBotSession(userKey);
-                    await WhatsAppService.sendInteractiveCard(
-                        replyTo,
-                        `🔐 *Release PIN set successfully.*\nYou can now use this 4-digit PIN to release funds after inspecting a delivered item. Never share it with the seller.`
-                    );
-                    continue;
-                }
-
                 // --- Product Payment Link Creation Flow ---
                 if (session.step === 'CREATE_PRODUCT_ITEM') {
                     await setBotSession(userKey, 'CREATE_PRODUCT_PRICE', { itemTitle: textBody.slice(0, 100) });
@@ -1095,7 +1053,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                     }
                 }
 
-                // 9. Main Menu Number Selections (1, 2, 3, 4, 5)
+                // 9. Main Menu Number Selections (1–7)
                 if (textBody === '1') {
                     await setBotSession(userKey, 'SCAM_CHECK_WAIT', {});
                     await WhatsAppService.sendInteractiveCard(
@@ -1166,10 +1124,48 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 }
 
                 if (textBody === '6' || /^(pin|set pin|setup pin|change pin)$/i.test(textBody)) {
-                    await setBotSession(userKey, 'PIN_SETUP_FIRST', {});
+                    const setupLink = await buildPinSetupLink(from);
                     await WhatsAppService.sendInteractiveCard(
                         replyTo,
-                        `🔐 *Set Your Release PIN*\nSend exactly 4 digits that you will use to release escrow funds after inspection.\nExample: \`4829\`\nReply \`0\` to cancel.`
+                        `🔐 *Set or change your Release PIN securely*\nOpen this private link on a trusted device:\n${setupLink}\n\nThe link expires in 10 minutes. Never share it or enter your PIN in WhatsApp chat.`
+                    );
+                    continue;
+                }
+
+                if (textBody === '7' || /^(web|app|dashboard|web dashboard|portal|website)$/i.test(textBody)) {
+                    const variants = phoneVariants(from);
+                    const user = await prisma.user.findFirst({
+                        where: { OR: [{ phone: { in: variants } }, { whatsappId: { in: variants } }] },
+                        select: { id: true, isSuspended: true, deletedAt: true }
+                    });
+
+                    if (!user || user.deletedAt) {
+                        await WhatsAppService.sendInteractiveCard(
+                            replyTo,
+                            `💻 *SecureShip Web Dashboard*\n\nWe couldn't find an account on this WhatsApp number yet.\nReply *2* to buy safely or *3* to set up selling, then send *web* again.`
+                        );
+                        continue;
+                    }
+
+                    if (user.isSuspended) {
+                        await WhatsAppService.sendInteractiveCard(
+                            replyTo,
+                            `Your SecureShip account is suspended. Contact support for help.`
+                        );
+                        continue;
+                    }
+
+                    const loginLink = await createLoginLink({
+                        userId: user.id,
+                        phone: from,
+                        requestedUserAgent: 'whatsapp-bot'
+                    });
+
+                    await WhatsAppService.sendInteractiveCard(
+                        replyTo,
+                        `💻 *Your SecureShip Web Dashboard*\n\n` +
+                            `Open this private link on the device where you want to sign in:\n${loginLink}\n\n` +
+                            `It expires in ${LOGIN_LINK_TTL_MINUTES} minutes and can only be used once. Never forward it — anyone with the link can open your account.`
                     );
                     continue;
                 }

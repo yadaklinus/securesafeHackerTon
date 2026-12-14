@@ -1,10 +1,27 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import prisma from '@/lib/prisma';
+import { ACCESS_COOKIE, getCookieToken, isCrossSiteCookieMode } from '@/lib/cookies';
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function isAllowedOrigin(req: Request): boolean {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+
+    const allowed = (process.env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean);
+
+    return allowed.includes(origin);
+}
 
 export interface AuthenticatedUser {
     id: string;
     email: string;
+    phone?: string | null;
+    whatsappId?: string | null;
     role?: string;
     tier?: string;
     isStaff: boolean;
@@ -22,17 +39,35 @@ declare global {
 export const authMiddleware = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const authHeader = req.headers.authorization;
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const cookieToken = getCookieToken(req, ACCESS_COOKIE);
+        const token = bearerToken || cookieToken;
+
+        if (!token) {
             return res.status(401).json({ status: "ERROR", message: "Access denied. No token provided." });
         }
 
-        const token = authHeader.split(' ')[1];
+        // SameSite=Lax/Strict already blocks cross-site cookies. If the
+        // deployment opts into SameSite=None, enforce an explicit origin
+        // allow-list for state-changing cookie requests (CSRF defence).
+        if (!bearerToken && cookieToken && !SAFE_METHODS.has(req.method) && isCrossSiteCookieMode() && !isAllowedOrigin(req)) {
+            return res.status(403).json({ status: "ERROR", message: "Request origin is not allowed." });
+        }
+
         const secret = process.env.JWT_SECRET!;
         const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] }) as any;
 
         const user = await prisma.user.findUnique({
             where: { id: decoded.userId },
-            select: { id: true, email: true, tier: true, isSuspended: true, tokenVersion: true }
+            select: {
+                id: true,
+                email: true,
+                phone: true,
+                whatsappId: true,
+                tier: true,
+                isSuspended: true,
+                tokenVersion: true
+            }
         });
 
         if (!user) {
@@ -50,7 +85,10 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
             return res.status(403).json({ status: "SUSPENDED", message: "Account has been suspended." });
         }
 
-        req.user = { ...user, isStaff: false };
+        req.user = {
+            ...user,
+            isStaff: user.tier === 'ADMIN' || user.tier === 'SUPER_ADMIN'
+        };
         next();
 
     } catch (error: any) {

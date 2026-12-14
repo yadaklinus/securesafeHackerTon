@@ -4,7 +4,8 @@ import {
     scanReceipt,
     scanFile,
     checkIndicator,
-    reportScammer
+    reportScammer,
+    listRecentReports
 } from '@/api/v1/forensics/forensicsController';
 import { authMiddleware } from '@/middleware/authMiddleware';
 
@@ -15,6 +16,7 @@ router.post('/scan-url', scanUrl);
 router.post('/scan-receipt', scanReceipt);
 router.post('/scan-file', scanFile);
 router.post('/check-indicator', checkIndicator);
+router.get('/reports/recent', authMiddleware, listRecentReports);
 router.post('/report', authMiddleware, reportScammer);
 
 export default router;

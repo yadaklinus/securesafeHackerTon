@@ -6,6 +6,8 @@ This document details every flow, state transition, and exact WhatsApp response 
 - [services/whatsappSession.ts](file:///c:/dev/SecureShip/backend/services/whatsappSession.ts) (Redis + in-memory session state & Nigerian bank lookup)
 - [services/whatsappQueue.ts](file:///c:/dev/SecureShip/backend/services/whatsappQueue.ts) (complete bot router & state machine)
 - [services/vendorProvider.ts](file:///c:/dev/SecureShip/backend/services/vendorProvider.ts) (30s seller onboarding, `@username`, Store Links & Product Links)
+- [lib/magicLink.ts](file:///c:/dev/SecureShip/backend/lib/magicLink.ts) (one-time WhatsApp login links, SHA-256 at rest)
+- [lib/cookies.ts](file:///c:/dev/SecureShip/backend/lib/cookies.ts) (`HttpOnly` web session cookies)
 
 ---
 
@@ -20,6 +22,8 @@ Sending any greeting or `0` resets the user's session and replies:
 > **3.** 🏪 Sell & Get Paid (30-Sec Setup / My Links)
 > **4.** 🔗 Create a Product Payment Link
 > **5.** 📦 My Orders & Deliveries
+> **6.** 🔐 Set or Change My 4-Digit Release PIN
+> **7.** 💻 Open My Web Dashboard
 
 ---
 
@@ -97,3 +101,33 @@ Sending `"Buying iPhone 11 screen from 08031234567 for 45000"` skips the prompts
    - Replying with the item number (e.g. `1`) or swipe-replying `"sent"` on the order alert marks the deal `DISPATCHED` and notifies the buyer.
 2. **Buyer replies with their 4-digit Release PIN**:
    - Atomically unlocks funds via `SELECT ... FOR UPDATE`, credits `PLATFORM_FEE` with an NRS numbered receipt (`NRS-INV-...`), disburses payout to the seller's bank, and notifies both buyer and seller.
+
+---
+
+## 7. Option `7` (`web`, `dashboard`, `app`) — Passwordless Web Dashboard Login
+1. **User sends `7` or `web` / `dashboard` / `app`**:
+   - The bot looks up the `User` by the sender's normalized WhatsApp phone.
+   - If no account exists yet, it replies: *"We couldn't find an account on this WhatsApp number yet. Reply 2 to buy safely or 3 to set up selling, then send web again."*
+2. **Account found**:
+   - The bot creates a `LoginToken` row containing only the SHA-256 hash of a 32-byte random token, bound to the phone number, expiring in **10 minutes**.
+   - Any earlier unused login links for the same account are invalidated, so only the newest link works.
+   - The bot replies:
+     > 💻 **Your SecureShip Web Dashboard**
+     > Open this private link on the device where you want to sign in:
+     > `https://secureship.ng/login#token=<one-time-token>`
+     > It expires in 10 minutes and can only be used once. Never forward it — anyone with the link can open your account.
+3. **Web confirmation** (`/login`):
+   - The token lives in the URL **fragment** (`#token=...`), so it is never sent to the server in a request line, Referer header, or link-preview fetch.
+   - The page shows a *"Finish signing in"* confirmation button. Clicking it sends `POST /api/v1/auth/magic/consume`.
+   - The token is consumed atomically (`usedAt` set once), checked against the current phone on file, and exchanged for:
+     - `ss_access` — 2-hour JWT in an `HttpOnly; Secure; SameSite=Lax` cookie
+     - `ss_refresh` — 90-day rotating refresh token in an `HttpOnly` cookie
+   - Tokens are never returned in the response body. The browser never sees them.
+   - Successful login redirects to `/dashboard`; the dashboard checks `/api/v1/auth/me` and silently refreshes once before redirecting to `/login`.
+4. **Web-initiated requests**:
+   - `/login` also accepts a WhatsApp phone number and calls `POST /api/v1/auth/magic/request` (rate-limited, neutral response). If the number belongs to an active account, the bot sends the same one-time link in WhatsApp.
+5. **Session rules**:
+   - Magic-link login does **not** bump `tokenVersion`, so a user can stay signed in on multiple devices.
+   - The Profile tab's *"Log out of all devices"* calls `POST /api/v1/auth/logout`, revoking all refresh tokens and bumping `tokenVersion`.
+   - Releasing escrow funds, changing payout details, or changing the Release PIN still requires the 4-digit Release PIN / fresh WhatsApp confirmation; a web session alone cannot move money.
+   - Staff accounts (`ADMIN` / `SUPER_ADMIN`) should continue to use password + 2FA; magic links are for buyer/seller accounts.

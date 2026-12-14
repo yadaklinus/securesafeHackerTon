@@ -13,8 +13,6 @@ export interface BotSession {
         | 'ONBOARD_BANK'
         | 'CREATE_PRODUCT_ITEM'
         | 'CREATE_PRODUCT_PRICE'
-        | 'PIN_SETUP_FIRST'
-        | 'PIN_SETUP_CONFIRM'
         | 'MENU_LIST';
     data: Record<string, any>;
     updatedAt: number;

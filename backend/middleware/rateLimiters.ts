@@ -26,6 +26,15 @@ export const authLimiter = rateLimit({
     message: { status: "ERROR", message: "Too many authentication attempts. Try again in 15 minutes." }
 });
 
+export const magicLinkLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => getClientIp(req),
+    message: { status: "ERROR", message: "Too many login link requests. Try again in 15 minutes." }
+});
+
 export const refreshLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 100,

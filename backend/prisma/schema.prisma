@@ -39,6 +39,7 @@ model User {
   releasePinSalt     String?
 
   refreshTokens RefreshToken[]
+  loginTokens   LoginToken[]
   phoneHistory  PhoneHistory[]
   vendorProfile VendorProfile?
   buyerDeals    EscrowDeal[]   @relation("BuyerDeals")
@@ -83,6 +84,40 @@ model RefreshToken {
   @@index([userId, revoked])
   @@index([expiresAt])
   @@index([revoked, revokedAt])
+}
+
+model PinSetupToken {
+  id        String    @id @default(uuid())
+  tokenHash String    @unique
+  phone     String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([phone, expiresAt])
+  @@index([expiresAt])
+}
+
+/**
+ * One-time WhatsApp-delivered web login links.
+ * Only the SHA-256 hash is stored; the raw token lives in the URL fragment
+ * and is exchanged for an HttpOnly cookie session.
+ */
+model LoginToken {
+  id                 String    @id @default(uuid())
+  tokenHash          String    @unique
+  userId             String
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phone              String
+  expiresAt          DateTime
+  usedAt             DateTime?
+  requestedIp        String?
+  requestedUserAgent String?
+  createdAt          DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+  @@index([phone, expiresAt])
+  @@index([expiresAt])
 }
 
 // ==========================================
@@ -265,6 +300,7 @@ model ScamReport {
   indicatorType   IndicatorType
   indicatorHash   String        @unique // Deterministic SHA-256 hash
   maskedValue     String        // e.g. 0803***4567 or fake-nelfund.xyz
+  reportedName    String?       // Optional alias/page name supplied by the reporter
   reason          String
   reportCount     Int           @default(1)
   unverifiedCount Int           @default(0)
@@ -354,12 +390,26 @@ model Dispute {
   status          DisputeStatus @default(OPEN)
   resolutionNotes String?
   resolvedAt      DateTime?
+  evidence        DisputeEvidence[]
 
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
   @@index([status, createdAt])
   @@index([raisedByPhone, status])
+}
+
+model DisputeEvidence {
+  id         String   @id @default(uuid())
+  disputeId  String
+  dispute    Dispute  @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  authorId   String?
+  authorRole String // BUYER | SELLER | ADMIN
+  note       String
+  mediaType  String? // crack | bubblewrap | photo
+  createdAt  DateTime @default(now())
+
+  @@index([disputeId, createdAt])
 }
 
 // ==========================================

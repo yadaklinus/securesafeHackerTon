@@ -80,7 +80,22 @@ export class EscrowProvider {
     }
 
     static hashPersonalPin(pin: string, salt: string): string {
-        return crypto.createHash('sha256').update(`${salt}:${pin}`).digest('hex');
+        return crypto.pbkdf2Sync(pin, salt, 120_000, 32, 'sha256').toString('hex');
+    }
+
+    static verifyPersonalPin(pin: string, salt: string, expectedHash: string): boolean {
+        const actual = Buffer.from(this.hashPersonalPin(pin, salt), 'hex');
+        const expected = Buffer.from(expectedHash, 'hex');
+        return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    }
+
+    static validatePersonalPin(pin: string): string | null {
+        if (!/^\d{4}$/.test(pin)) return 'Enter exactly 4 digits.';
+        if (/^(\d)\1{3}$/.test(pin)) return 'Repeated digits are not allowed.';
+        if (/^(0123|1234|4321|3210|1111|2222|3333|4444|5555|6666|7777|8888|9999)$/.test(pin)) {
+            return 'That PIN is too easy to guess.';
+        }
+        return null;
     }
 
     /**
@@ -136,11 +151,13 @@ export class EscrowProvider {
                 },
                 select: { releasePinHash: true, releasePinSalt: true }
             });
-            const personalPinHash = buyer?.releasePinHash && buyer.releasePinSalt
-                ? this.hashPersonalPin(pin, buyer.releasePinSalt)
-                : null;
+            const personalPinValid = Boolean(
+                buyer?.releasePinHash &&
+                buyer.releasePinSalt &&
+                this.verifyPersonalPin(pin, buyer.releasePinSalt, buyer.releasePinHash)
+            );
 
-            if (!deal.releasePinHash || ![dealPinHash, personalPinHash].includes(deal.releasePinHash)) {
+            if (!deal.releasePinHash || !(deal.releasePinHash === dealPinHash || personalPinValid)) {
                 throw new Error('Invalid 4-digit release PIN.');
             }
 
