@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+/*
+ * SecureShip design tokens (Tailwind v4 theme).
+ * One tinted-dark neutral family + one accent (emerald) + one danger (coral).
+ * Use semantic utilities — bg-surface, text-fg-muted, border-edge — not hex.
+ */
+@theme inline {
+  --color-base: #111211;
+  --color-surface: #161817;
+  --color-surface-2: #1a1c1b;
+  --color-surface-3: #222423;
+  --color-edge: #222423;
+  --color-edge-soft: #1e201f;
+  --color-field: #222423;
+  --color-field-soft: #1c1e1d;
+  --color-fg: #f5f6f5;
+  --color-fg-muted: #9da09e;
+  --color-fg-faint: #8a8d8b;
+  --color-accent: #38c67e;
+  --color-accent-hover: #31b572;
+  --color-accent-deep: #1f4d36;
+  --color-accent-ink: #0c1a12;
+  --color-danger: #e05a47;
+  --color-danger-hover: #d14f3d;
+  --color-danger-deep: #663b32;
+
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+
+  --shadow-sheet: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  --animate-toast-in: toast-in 0.25s ease-out both;
+  --animate-sheet-in: sheet-in 0.28s cubic-bezier(0.32, 0.72, 0.35, 1) both;
+  --animate-backdrop-in: backdrop-in 0.2s ease-out both;
+  --animate-rise: rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+
+  @keyframes toast-in {
+    from { opacity: 0; transform: translate(-50%, -8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+  }
+  @keyframes sheet-in {
+    from { opacity: 0; transform: translateY(16px) scale(0.99); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes backdrop-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--color-base);
+  color: var(--color-fg);
+  font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+}
+
+/* Visible keyboard focus everywhere (design-audit fix: missing focus rings). */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Slim tinted scrollbars for the desktop inspector / sheets. */
+.scroll-slim {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-surface-3) transparent;
+}
+.scroll-slim::-webkit-scrollbar {
+  width: 6px;
+}
+.scroll-slim::-webkit-scrollbar-thumb {
+  background: var(--color-surface-3);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
