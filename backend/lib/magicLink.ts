@@ -32,7 +32,9 @@ export function phoneVariants(raw: string): string[] {
 }
 
 function webBaseUrl(): string {
-    return (process.env.WEB_APP_URL || process.env.APP_BASE_URL || 'https://secureship.ng').replace(/\/$/, '');
+    // Magic links must open on the web app, never the API origin. APP_BASE_URL
+    // points at the backend because it also serves the /v/:token order board.
+    return (process.env.WEB_APP_URL || 'https://bot.codegit.tech').replace(/\/$/, '');
 }
 
 export function hashLoginToken(token: string): string {

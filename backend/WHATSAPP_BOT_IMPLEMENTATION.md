@@ -80,7 +80,7 @@ Sending `"Buying iPhone 11 screen from 08031234567 for 45000"` skips the prompts
          > Username: **@musagadgets**
          > Verified Name: **MUSA IBRAHIM**
          > 🔗 **Your Store Link:** `https://wa.me/234...?text=ORDER%20FROM%20%40musagadgets`
-         > 📋 **1-Tap Order Board:** `https://secureship.ng/v/<token>`
+         > 📋 **1-Tap Order Board:** `https://yadakbot.muftipay.com/v/<token>`
 
 ---
 
@@ -114,7 +114,7 @@ Sending `"Buying iPhone 11 screen from 08031234567 for 45000"` skips the prompts
    - The bot replies:
      > 💻 **Your SecureShip Web Dashboard**
      > Open this private link on the device where you want to sign in:
-     > `https://secureship.ng/login#token=<one-time-token>`
+     > `https://bot.codegit.tech/login#token=<one-time-token>`
      > It expires in 10 minutes and can only be used once. Never forward it — anyone with the link can open your account.
 3. **Web confirmation** (`/login`):
    - The token lives in the URL **fragment** (`#token=...`), so it is never sent to the server in a request line, Referer header, or link-preview fetch.

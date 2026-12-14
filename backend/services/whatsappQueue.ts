@@ -110,7 +110,7 @@ async function buildPinSetupLink(phone: string): Promise<string> {
             expiresAt
         }
     });
-    const baseUrl = (process.env.WEB_APP_URL || process.env.APP_BASE_URL || 'https://secureship.ng').replace(/\/$/, '');
+    const baseUrl = (process.env.WEB_APP_URL || 'https://bot.codegit.tech').replace(/\/$/, '');
     return `${baseUrl}/pin/setup#token=${encodeURIComponent(token)}`;
 }
 
@@ -207,7 +207,7 @@ async function handleOrdersMenu(phone: string, replyTo: string, userKey: string)
     }
 
     const magicLink = vendor?.magicBoardToken
-        ? `${process.env.APP_BASE_URL || 'https://secureship.ng'}/v/${vendor.magicBoardToken}`
+        ? `${process.env.APP_BASE_URL || 'https://yadakbot.muftipay.com'}/v/${vendor.magicBoardToken}`
         : 'Reply *3* to activate your 1-Tap Magic Board';
 
     await WhatsAppService.sendInteractiveList(
@@ -1079,7 +1079,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                     });
                     if (existingVendor) {
                         const storeLink = VendorProvider.buildWaMeLink(`@${existingVendor.user.username}`);
-                        const boardLink = `${process.env.APP_BASE_URL || 'https://secureship.ng'}/v/${existingVendor.magicBoardToken}`;
+                        const boardLink = `${process.env.APP_BASE_URL || 'https://yadakbot.muftipay.com'}/v/${existingVendor.magicBoardToken}`;
                         await WhatsAppService.sendInteractiveCard(
                             replyTo,
                             `🏪 *Your Seller Profile*\n` +

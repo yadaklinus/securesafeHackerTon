@@ -134,6 +134,9 @@ export function startWhatsAppWebClient(): Client {
     });
 
     console.log('Initializing SecureShip whatsapp-web.js Client...');
-    client.initialize();
+    void client.initialize().catch((error: unknown) => {
+        const startupError = error instanceof Error ? error : new Error(String(error));
+        logger.error('Failed to initialize whatsapp-web.js client', startupError);
+    });
     return client;
 }

@@ -84,7 +84,7 @@ export class VendorProvider {
         return {
             profile,
             waMeLink: this.buildWaMeLink(profile.vendorCode),
-            magicBoardUrl: `${process.env.APP_BASE_URL || 'https://secureship.ng'}/v/${profile.magicBoardToken}`
+            magicBoardUrl: `${process.env.APP_BASE_URL || 'https://yadakbot.muftipay.com'}/v/${profile.magicBoardToken}`
         };
     }
 

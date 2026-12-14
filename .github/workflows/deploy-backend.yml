@@ -42,11 +42,14 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_BACKEND_DIR: ${{ secrets.VPS_BACKEND_DIR }}
         run: |
           set -euo pipefail
           test -n "$VPS_USER"
+          test -n "$VPS_BACKEND_DIR"
+          remote_command="cd $(printf '%q' "$VPS_BACKEND_DIR") && bash ./deploy.sh"
           ssh -p "$VPS_PORT" \
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
             "$VPS_USER@$VPS_HOST" \
-            'cd /opt/secureship/backend && bash ./deploy.sh'
+            "$remote_command"
