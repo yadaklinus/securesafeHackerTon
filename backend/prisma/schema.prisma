@@ -1,0 +1,385 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// 1. Identity, Auth & RBAC
+// ==========================================
+
+enum UserTier {
+  BUYER
+  VENDOR
+  SMART_USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+model User {
+  id                 String    @id @default(uuid())
+  username           String    @unique
+  email              String    @unique
+  phone              String?   @unique
+  whatsappId         String?   @unique
+  fullName           String?
+  passwordHash       String
+  tier               UserTier  @default(SMART_USER)
+  tokenVersion       Int       @default(1)
+  isSuspended        Boolean   @default(false)
+  failedLogins       Int       @default(0)
+  lockoutUntil       DateTime?
+  phoneRotationCount Int       @default(0)
+  falseDisputeCount  Int       @default(0)
+  canReport          Boolean   @default(true)
+  buyerTrustScore    Decimal   @default(100.00) @db.Decimal(5, 2)
+  releasePinHash     String?
+  releasePinSalt     String?
+
+  refreshTokens RefreshToken[]
+  phoneHistory  PhoneHistory[]
+  vendorProfile VendorProfile?
+  buyerDeals    EscrowDeal[]   @relation("BuyerDeals")
+  sellerDeals   EscrowDeal[]   @relation("SellerDeals")
+  scans         ForensicsScan[]
+  scamReports   ScamReport[]
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  @@index([username])
+  @@index([phone])
+  @@index([whatsappId])
+  @@index([tier, isSuspended])
+  @@index([deletedAt])
+}
+
+model PhoneHistory {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  oldPhone  String
+  newPhone  String
+  changedAt DateTime @default(now())
+
+  @@index([userId, changedAt])
+  @@index([oldPhone])
+  @@index([newPhone])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  token     String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  revoked   Boolean   @default(false)
+  revokedAt DateTime?
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+
+  @@index([userId, revoked])
+  @@index([expiresAt])
+  @@index([revoked, revokedAt])
+}
+
+// ==========================================
+// 2. Progressive Vendor KYC & Reputation
+// ==========================================
+
+enum VerificationLevel {
+  BASIC_PHONE       // Deals < 50,000 NGN (Phone + Account Name Enquiry)
+  BVN_MATCHED       // Deals >= 50,000 NGN or Hostel Deposits
+  NIN_VERIFIED
+}
+
+model VendorProfile {
+  id                    String            @id @default(uuid())
+  userId                String            @unique
+  user                  User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vendorCode            String            @unique // e.g. CHEF-MUSA for wa.me deep links
+  businessName          String?
+  socialHandle          String?           // Instagram / TikTok / X handle
+  phone                 String            @unique
+  bankCode              String?
+  bankName              String?
+  accountNumber         String?
+  resolvedAccountName   String?
+  transferRecipientCode String?           // Paystack/Monnify recipient code
+  verificationLevel     VerificationLevel @default(BASIC_PHONE)
+  bvnHash               String?           @unique
+  ninHash               String?           @unique
+  completedDeals        Int               @default(0)
+  disputedDeals         Int               @default(0)
+  accountRotationCount  Int               @default(0)
+  trustScore            Decimal           @default(100.00) @db.Decimal(5, 2)
+  isBanned              Boolean           @default(false)
+  magicBoardToken       String?           @unique
+
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  @@index([vendorCode])
+  @@index([phone])
+  @@index([verificationLevel, trustScore])
+  @@index([accountNumber])
+}
+
+// ==========================================
+// 3. Bank-Agnostic Escrow State Machine
+// ==========================================
+
+enum EscrowStatus {
+  INITIATED
+  VENDOR_CONFIRMED
+  PENDING_FUNDING
+  PARTIALLY_FUNDED
+  SETTLED_LOCKED
+  DISPATCHED
+  RELEASED
+  DISPUTED
+  REFUNDED
+  EXPIRED
+  CANCELLED
+}
+
+enum DealCategory {
+  FOOD
+  GADGET
+  HOSTEL
+  AGRO
+  GENERAL
+}
+
+model EscrowDeal {
+  id                  String       @id @default(uuid())
+  reference           String       @unique
+  orderTag            String       @unique // e.g. #SS-104
+  idempotencyKey      String?      @unique
+  buyerId             String?
+  buyer               User?        @relation("BuyerDeals", fields: [buyerId], references: [id], onDelete: SetNull)
+  sellerId            String?
+  seller              User?        @relation("SellerDeals", fields: [sellerId], references: [id], onDelete: SetNull)
+  buyerPhone          String
+  sellerPhone         String
+  itemTitle           String
+  category            DealCategory @default(GENERAL)
+  status              EscrowStatus @default(INITIATED)
+
+  // Financial Breakdown (Strictly separated for CBN & Nigeria Tax Act 2025)
+  itemAmount          Decimal      @db.Decimal(15, 2)
+  deliveryFee         Decimal      @default(0) @db.Decimal(15, 2)
+  platformFee         Decimal      @db.Decimal(15, 2)
+  totalAmount         Decimal      @db.Decimal(15, 2)
+  amountFunded        Decimal      @default(0) @db.Decimal(15, 2)
+
+  // Single-Use Virtual Account (Non-Custodial Processor)
+  paymentProvider     String?      // PAYSTACK | MONNIFY | FLUTTERWAVE
+  virtualAccountNo    String?
+  virtualBankName     String?
+  externalReference   String?      @unique
+
+  // Security & Handover
+  releasePinHash        String?
+  riderDeliveryCodeHash String?
+  whatsappContextId     String?      // Meta message ID for swipe-reply order updates
+  dispatchedAt          DateTime?
+  riderArrivedAt        DateTime?
+  riderDeliveredAt      DateTime?
+  autoReleaseAt         DateTime?
+  disputeProofDeadline  DateTime?
+  fundingExpiresAt      DateTime?
+  settledAt             DateTime?
+  releasedAt            DateTime?
+  metadata              Json?
+
+  ledgerEntries       LedgerEntry[]
+  dispute             Dispute?
+
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  deletedAt           DateTime?
+
+  @@index([status, createdAt])
+  @@index([buyerId, createdAt])
+  @@index([sellerId, createdAt])
+  @@index([buyerPhone, status, createdAt])
+  @@index([sellerPhone, status, createdAt])
+  @@index([status, fundingExpiresAt])
+  @@index([status, riderArrivedAt])
+  @@index([status, autoReleaseAt])
+  @@index([whatsappContextId])
+}
+
+// ==========================================
+// 4. Double-Entry Ledger & NRS Tax Readiness
+// ==========================================
+
+enum LedgerType {
+  ESCROW_PRINCIPAL
+  PLATFORM_FEE
+  DELIVERY_FEE
+  SELLER_PAYOUT
+  BUYER_REFUND
+}
+
+enum LedgerDirection {
+  CREDIT
+  DEBIT
+}
+
+model LedgerEntry {
+  id            String          @id @default(uuid())
+  dealId        String
+  deal          EscrowDeal      @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  type          LedgerType
+  direction     LedgerDirection
+  amount        Decimal         @db.Decimal(15, 2)
+  currency      String          @default("NGN")
+  receiptNumber String?         @unique // NRS E-Invoicing numbered digital receipt
+  description   String
+  metadata      Json?
+
+  createdAt     DateTime        @default(now())
+
+  @@index([dealId, type])
+  @@index([type, createdAt])
+  @@index([type, direction, createdAt])
+}
+
+// ==========================================
+// 5. Pre-Payment Forensics & Crowd Scammer Ledger
+// ==========================================
+
+enum IndicatorType {
+  PHONE
+  BANK_ACCOUNT
+  DOMAIN
+  SOCIAL_HANDLE
+}
+
+model ScamReport {
+  id              String        @id @default(uuid())
+  indicatorType   IndicatorType
+  indicatorHash   String        @unique // Deterministic SHA-256 hash
+  maskedValue     String        // e.g. 0803***4567 or fake-nelfund.xyz
+  reason          String
+  reportCount     Int           @default(1)
+  unverifiedCount Int           @default(0)
+  verifiedCount   Int           @default(0)
+  isConfirmed     Boolean       @default(false)
+  reporterId      String?
+  reporter        User?         @relation(fields: [reporterId], references: [id], onDelete: SetNull)
+  votes           ReportVote[]
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([indicatorType, indicatorHash])
+  @@index([isConfirmed, reportCount])
+  @@index([verifiedCount, unverifiedCount])
+  @@index([reporterId])
+}
+
+model ReportVote {
+  id                String     @id @default(uuid())
+  scamReportId      String
+  scamReport        ScamReport @relation(fields: [scamReportId], references: [id], onDelete: Cascade)
+  reporterPhoneHash String
+  dealId            String?
+  isVerified        Boolean    @default(false)
+  reason            String
+  createdAt         DateTime   @default(now())
+
+  @@index([scamReportId, reporterPhoneHash, createdAt])
+}
+
+enum ScanType {
+  URL_PHISHING
+  RECEIPT_TAMPER
+  FILE_PAYLOAD
+  ACCOUNT_CHECK
+}
+
+enum RiskVerdict {
+  SAFE
+  SUSPICIOUS
+  MALICIOUS
+}
+
+model ForensicsScan {
+  id              String      @id @default(uuid())
+  reference       String      @unique
+  userId          String?
+  user            User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  whatsappFrom    String?
+  scanType        ScanType
+  target          String      // URL, media ID, or masked account
+  verdict         RiskVerdict
+  riskScore       Int         // 0 to 100
+  findings        Json        // RDAP domain age, TLS issuer, ELA score, Levenshtein match
+  latencyMs       Int?
+
+  createdAt       DateTime    @default(now())
+
+  @@index([scanType, verdict, createdAt])
+  @@index([userId, createdAt])
+  @@index([whatsappFrom, createdAt])
+  @@index([verdict, createdAt])
+}
+
+// ==========================================
+// 6. Rider & Dispute Guard
+// ==========================================
+
+enum DisputeStatus {
+  OPEN
+  EVIDENCE_SUBMITTED
+  RETURN_PENDING
+  RESOLVED_REFUND
+  RESOLVED_PAYOUT
+}
+
+model Dispute {
+  id              String        @id @default(uuid())
+  dealId          String        @unique
+  deal            EscrowDeal    @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  raisedByPhone   String
+  reason          String
+  evidenceMediaId String?
+  evidenceHash    String?
+  returnPinHash   String?
+  status          DisputeStatus @default(OPEN)
+  resolutionNotes String?
+  resolvedAt      DateTime?
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([status, createdAt])
+  @@index([raisedByPhone, status])
+}
+
+// ==========================================
+// 7. Webhook Audit Ledger
+// ==========================================
+
+model WebhookLog {
+  id          String   @id @default(uuid())
+  provider    String   // WHATSAPP | PAYSTACK | MONNIFY | FLUTTERWAVE
+  eventType   String
+  reference   String?
+  signatureOk Boolean
+  processed   Boolean  @default(false)
+  payload     Json
+  error       String?
+
+  createdAt   DateTime @default(now())
+
+  @@index([provider, eventType, createdAt])
+  @@index([reference])
+  @@index([processed, createdAt])
+  @@index([signatureOk, createdAt])
+}
