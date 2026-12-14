@@ -29,7 +29,7 @@ pm2 startOrReload ecosystem.config.cjs --update-env
 pm2 save
 
 for attempt in {1..20}; do
-  if curl --fail --silent http://127.0.0.1:3000/health >/dev/null; then
+  if curl --fail --silent http://127.0.0.1:3140/health >/dev/null; then
     echo "SecureShip backend is healthy."
     exit 0
   fi
@@ -37,5 +37,5 @@ for attempt in {1..20}; do
 done
 
 pm2 logs secureship-backend --lines 80 --nostream || true
-echo "SecureShip backend did not become healthy on port 3000." >&2
+echo "SecureShip backend did not become healthy on port 3140." >&2
 exit 1

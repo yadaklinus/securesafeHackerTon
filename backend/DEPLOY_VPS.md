@@ -73,7 +73,7 @@ nano .env
 At minimum, set:
 
 - `NODE_ENV=production`
-- `PORT=3000`
+- `PORT=3140`
 - `DATABASE_URL` to the production PostgreSQL connection URL
 - `REDIS_URL` to the production Redis URL
 - `JWT_SECRET` to a unique random value of at least 32 characters
@@ -163,9 +163,9 @@ publish or paste it into tickets or chat. Once the client is ready, use
 ## 4. Put HTTPS in front of the API
 
 Point `yadakbot.muftipay.com` DNS at the VPS and configure Nginx or another
-reverse proxy to forward HTTPS requests to `http://127.0.0.1:3000`. Obtain a TLS
+reverse proxy to forward HTTPS requests to `http://127.0.0.1:3140`. Obtain a TLS
 certificate for that hostname with your preferred certificate manager. Allow
-inbound ports 22, 80, and 443 in the VPS firewall; do not expose port 3000
+inbound ports 22, 80, and 443 in the VPS firewall; do not expose port 3140
 publicly.
 
 The frontend at `https://bot.codegit.tech` reaches this API server-side through

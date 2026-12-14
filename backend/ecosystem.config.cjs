@@ -12,6 +12,7 @@ module.exports = {
       max_restarts: 10,
       env: {
         NODE_ENV: 'production',
+        PORT: '3140',
         ENABLE_WORKERS: 'true',
         ENABLE_WHATSAPP_WEB: 'true'
       }
