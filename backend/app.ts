@@ -6,6 +6,7 @@ import compression from 'compression';
 import morgan from 'morgan';
 import { globalLimiter } from '@/middleware/rateLimiters';
 import { correlationMiddleware } from '@/lib/logger';
+import { buildWebUrl } from '@/lib/magicLink';
 import authRouter from '@/routes/authRoutes';
 import vendorRouter from '@/routes/vendorRoutes';
 import forensicsRouter from '@/routes/forensicsRoutes';
@@ -55,10 +56,11 @@ app.get('/health', (_req: Request, res: Response) => {
     });
 });
 
-// 1-Tap Magic Link Order Board (Web App for Rush-Hour Vendors)
+// Legacy 1-Tap Order Board URLs now live on the web app. Keep this redirect so
+// links already sent on WhatsApp still open the current frontend board.
 app.use('/v-assets', express.static(path.join(__dirname, 'public', 'board')));
-app.get('/v/:token', (_req: Request, res: Response) => {
-    res.sendFile(path.join(__dirname, 'public', 'board', 'index.html'));
+app.get('/v/:token', (req: Request, res: Response) => {
+    return res.redirect(302, buildWebUrl(`/v/${encodeURIComponent(String(req.params.token))}`));
 });
 
 // SecureShip API v1 Routes

@@ -3,7 +3,7 @@
  * Handles Transaction Initialization, Verification, and Dedicated Virtual Accounts.
  */
 
-const axios = require('@/lib/providerClient');
+const axios = require('../lib/providerClient');
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY;
 const PAYSTACK_BASE_URL = process.env.PAYSTACK_BASE_URL || 'https://api.paystack.co';

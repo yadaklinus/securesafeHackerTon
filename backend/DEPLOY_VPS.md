@@ -79,9 +79,9 @@ At minimum, set:
 - `JWT_SECRET` to a unique random value of at least 32 characters
 - `ENCRYPTION_KEY` to exactly 32 bytes
 - `ALLOWED_ORIGINS=https://bot.codegit.tech` (add other trusted browser origins as needed)
-- `APP_BASE_URL=https://yadakbot.muftipay.com` for the vendor 1-Tap Order Board
-  (`/v/<token>`) and webhook URLs
-- `WEB_APP_URL=https://bot.codegit.tech` for WhatsApp magic-link and PIN-setup links
+- `APP_BASE_URL=https://yadakbot.muftipay.com` for the API origin and webhook URLs
+- `WEB_APP_URL=https://bot.codegit.tech` for every user-facing link, including
+  WhatsApp magic links, PIN setup, and the vendor 1-Tap Order Board (`/v/<token>`)
 - `COOKIE_SAMESITE=lax` and no `COOKIE_DOMAIN` value, because the frontend proxy
   sets the cookies on `bot.codegit.tech`
 - `ENABLE_WORKERS=true`

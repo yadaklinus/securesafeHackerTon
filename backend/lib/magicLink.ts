@@ -31,10 +31,18 @@ export function phoneVariants(raw: string): string[] {
     return Array.from(variants).filter(Boolean);
 }
 
-function webBaseUrl(): string {
-    // Magic links must open on the web app, never the API origin. APP_BASE_URL
-    // points at the backend because it also serves the /v/:token order board.
+/**
+ * Public origin for every user-facing link (login, PIN setup, vendor order
+ * board). APP_BASE_URL is the API origin and must never leak into a link we
+ * send to a buyer or vendor.
+ */
+export function webBaseUrl(): string {
     return (process.env.WEB_APP_URL || 'https://bot.codegit.tech').replace(/\/$/, '');
+}
+
+export function buildWebUrl(pathname: string): string {
+    const path = pathname.startsWith('/') ? pathname : `/${pathname}`;
+    return `${webBaseUrl()}${path}`;
 }
 
 export function hashLoginToken(token: string): string {

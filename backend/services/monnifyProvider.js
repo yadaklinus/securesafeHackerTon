@@ -3,7 +3,7 @@
  * Handles Bearer Token generation, Transaction Initialization, and Verification.
  */
 
-const axios = require('@/lib/providerClient');
+const axios = require('../lib/providerClient');
 
 const MONNIFY_API_KEY = process.env.MONNIFY_API_KEY;
 const MONNIFY_SECRET_KEY = process.env.MONNIFY_SECRET_KEY;

@@ -80,7 +80,7 @@ Sending `"Buying iPhone 11 screen from 08031234567 for 45000"` skips the prompts
          > Username: **@musagadgets**
          > Verified Name: **MUSA IBRAHIM**
          > 🔗 **Your Store Link:** `https://wa.me/234...?text=ORDER%20FROM%20%40musagadgets`
-         > 📋 **1-Tap Order Board:** `https://yadakbot.muftipay.com/v/<token>`
+         > 📋 **1-Tap Order Board:** `https://bot.codegit.tech/v/<token>`
 
 ---
 

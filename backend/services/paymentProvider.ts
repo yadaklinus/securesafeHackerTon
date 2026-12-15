@@ -54,10 +54,46 @@ export class PaymentProvider {
 
     private static cachedNgBanks: Array<{ code: string; name: string }> = [];
     private static banksCachedAt = 0;
+    private static banksCachedProvider: PaymentGatewayName | null = null;
 
     static async getNigerianBanks(): Promise<Array<{ code: string; name: string }>> {
-        if (this.cachedNgBanks.length > 0 && Date.now() - this.banksCachedAt < 24 * 60 * 60 * 1000) {
+        let bankProvider: PaymentGatewayName = this.activeProvider;
+        if (bankProvider === 'FLUTTERWAVE' && !isConfigured(process.env.FLW_SECRET_KEY)) {
+            bankProvider = isConfigured(process.env.PAYSTACK_SECRET_KEY) ? 'PAYSTACK' : 'FLUTTERWAVE';
+        } else if (bankProvider === 'PAYSTACK' && !isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
+            bankProvider = isConfigured(process.env.FLW_SECRET_KEY) ? 'FLUTTERWAVE' : 'PAYSTACK';
+        } else if (bankProvider === 'MONNIFY') {
+            bankProvider = isConfigured(process.env.FLW_SECRET_KEY)
+                ? 'FLUTTERWAVE'
+                : isConfigured(process.env.PAYSTACK_SECRET_KEY)
+                ? 'PAYSTACK'
+                : 'MONNIFY';
+        }
+
+        if (
+            this.banksCachedProvider === bankProvider &&
+            this.cachedNgBanks.length > 0 &&
+            Date.now() - this.banksCachedAt < 24 * 60 * 60 * 1000
+        ) {
             return this.cachedNgBanks;
+        }
+
+        if (bankProvider === 'PAYSTACK' && isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
+            const res = await axios.get('https://api.paystack.co/bank', {
+                params: { currency: 'NGN', type: 'nuban' },
+                headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` },
+                timeout: 15000
+            });
+            const list = (res.data?.data || []).map((b: any) => ({
+                code: String(b.code),
+                name: String(b.name)
+            }));
+            if (list.length > 0) {
+                this.cachedNgBanks = list;
+                this.banksCachedAt = Date.now();
+                this.banksCachedProvider = bankProvider;
+                return list;
+            }
         }
 
         if (isConfigured(process.env.FLW_SECRET_KEY)) {
@@ -72,6 +108,7 @@ export class PaymentProvider {
             if (list.length > 0) {
                 this.cachedNgBanks = list;
                 this.banksCachedAt = Date.now();
+                this.banksCachedProvider = 'FLUTTERWAVE';
                 return list;
             }
         }
@@ -83,7 +120,9 @@ export class PaymentProvider {
      * Live Bank Account Name Enquiry (Flutterwave /v3/accounts/resolve primary, Paystack fallback)
      */
     static async resolveBankAccount(accountNumber: string, bankCode: string): Promise<BankAccountResolution> {
-        if (isConfigured(process.env.FLW_SECRET_KEY)) {
+        const active = this.activeProvider;
+
+        if ((active === 'FLUTTERWAVE' || active === 'MONNIFY') && isConfigured(process.env.FLW_SECRET_KEY)) {
             try {
                 const response = await axios.post(
                     'https://api.flutterwave.com/v3/accounts/resolve',
@@ -111,6 +150,47 @@ export class PaymentProvider {
                 const msg = err?.response?.data?.message || err.message || 'Account verification failed';
                 throw new Error(msg);
             }
+        }
+
+        if (active === 'PAYSTACK' && isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
+            const response = await axios.get('https://api.paystack.co/bank/resolve', {
+                params: { account_number: accountNumber, bank_code: bankCode },
+                headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` },
+                timeout: 15000
+            });
+            if (!response.data?.status || !response.data?.data?.account_name) {
+                throw new Error(response.data?.message || 'Account verification failed');
+            }
+            return {
+                accountNumber,
+                bankCode,
+                accountName: response.data.data.account_name,
+                verified: true
+            };
+        }
+
+        // Fallbacks when the explicitly selected provider has no resolver configured
+        if (isConfigured(process.env.FLW_SECRET_KEY)) {
+            const response = await axios.post(
+                'https://api.flutterwave.com/v3/accounts/resolve',
+                { account_number: accountNumber, account_bank: bankCode },
+                {
+                    headers: {
+                        Authorization: `Bearer ${process.env.FLW_SECRET_KEY}`,
+                        'Content-Type': 'application/json'
+                    },
+                    timeout: 15000
+                }
+            );
+            if (response.data?.status !== 'success' || !response.data?.data?.account_name) {
+                throw new Error(response.data?.message || 'Sorry, that account number is invalid, please check and try again');
+            }
+            return {
+                accountNumber: response.data.data.account_number || accountNumber,
+                bankCode,
+                accountName: response.data.data.account_name,
+                verified: true
+            };
         }
 
         if (isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
@@ -147,6 +227,22 @@ export class PaymentProvider {
      * Pre-register a Transfer Recipient for instant payout upon 4-digit PIN release
      */
     static async createTransferRecipient(name: string, accountNumber: string, bankCode: string): Promise<string> {
+        const active = this.activeProvider;
+
+        if (active === 'PAYSTACK' && isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
+            const response = await axios.post(
+                'https://api.paystack.co/transferrecipient',
+                { type: 'nuban', name, account_number: accountNumber, bank_code: bankCode, currency: 'NGN' },
+                { headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` }, timeout: 15000 }
+            );
+            return response.data?.data?.recipient_code;
+        }
+
+        if (isConfigured(process.env.FLW_SECRET_KEY)) {
+            // Flutterwave payouts use account_bank + account_number directly
+            return `FLW:${bankCode}:${accountNumber}`;
+        }
+
         if (isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
             const response = await axios.post(
                 'https://api.paystack.co/transferrecipient',
@@ -156,8 +252,7 @@ export class PaymentProvider {
             return response.data?.data?.recipient_code;
         }
 
-        // Flutterwave payouts use account_bank + account_number directly
-        return `FLW:${bankCode}:${accountNumber}`;
+        throw new Error('No live payout gateway configured (FLW_SECRET_KEY or PAYSTACK_SECRET_KEY required).');
     }
 
     /**
@@ -305,7 +400,7 @@ export class PaymentProvider {
             };
         }
 
-        if (isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
+        if (this.activeProvider === 'PAYSTACK' && isConfigured(process.env.PAYSTACK_SECRET_KEY)) {
             const response = await axios.post(
                 'https://api.paystack.co/transfer',
                 {
@@ -324,6 +419,6 @@ export class PaymentProvider {
             };
         }
 
-        throw new Error('No live payout gateway configured (FLW_SECRET_KEY or PAYSTACK_SECRET_KEY required).');
+        throw new Error('No live payout gateway configured for this recipient (FLW_SECRET_KEY or PAYSTACK_SECRET_KEY required).');
     }
 }

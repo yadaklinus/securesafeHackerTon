@@ -19,6 +19,18 @@ export function getWhatsAppWebClient() {
     return wwebClient;
 }
 
+const WWEB_SEND_TIMEOUT_MS = 20000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => {
+        if (timer) clearTimeout(timer);
+    });
+}
+
 function toJid(phoneOrJid: string): string {
     const trimmed = String(phoneOrJid || '').trim();
     if (!trimmed) return '';
@@ -108,7 +120,11 @@ export class WhatsAppService {
             try {
                 let jid = toJid(to);
                 if (!String(to).includes('@') && typeof wwebClient.getNumberId === 'function') {
-                    const resolved = await wwebClient.getNumberId(jid.replace('@c.us', '')).catch(() => null);
+                    const resolved = await withTimeout(
+                        Promise.resolve(wwebClient.getNumberId(jid.replace('@c.us', ''))).catch(() => null),
+                        10000,
+                        'whatsapp-web.js getNumberId'
+                    );
                     if (resolved?._serialized) {
                         jid = resolved._serialized;
                     }
@@ -117,10 +133,23 @@ export class WhatsAppService {
                 if (buttons.length > 0) {
                     text += '\n\n' + buttons.map((b, i) => `${i + 1}. ${b.title}`).join('\n');
                 }
-                const sent = await wwebClient.sendMessage(jid, text);
+                // Disable link previews: whatsapp-web.js can hang/fail inside
+                // WAWebLinkPreviewChatAction when sending messages that contain URLs.
+                const sent = await withTimeout(
+                    Promise.resolve(wwebClient.sendMessage(jid, text, { linkPreview: false })),
+                    WWEB_SEND_TIMEOUT_MS,
+                    'whatsapp-web.js sendMessage'
+                );
+                if (!sent) {
+                    logger.warn('whatsapp-web.js sendMessage returned no message', { to, jid });
+                }
                 return { messageId: sent?.id?._serialized };
             } catch (error: any) {
-                logger.error('whatsapp-web.js send error', error, { to });
+                logger.error('whatsapp-web.js send error', error, {
+                    to,
+                    error: error?.message,
+                    stack: error?.stack
+                });
                 return {};
             }
         }

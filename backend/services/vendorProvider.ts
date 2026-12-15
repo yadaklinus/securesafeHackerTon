@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import prisma from '@/lib/prisma';
 import { deterministicHash } from '@/lib/crypto';
+import { buildWebUrl } from '@/lib/magicLink';
 import { PaymentProvider } from '@/services/paymentProvider';
 
 export class VendorProvider {
@@ -84,7 +85,7 @@ export class VendorProvider {
         return {
             profile,
             waMeLink: this.buildWaMeLink(profile.vendorCode),
-            magicBoardUrl: `${process.env.APP_BASE_URL || 'https://yadakbot.muftipay.com'}/v/${profile.magicBoardToken}`
+            magicBoardUrl: buildWebUrl(`/v/${profile.magicBoardToken}`)
         };
     }
 
@@ -123,11 +124,21 @@ export class VendorProvider {
         accountNumber: string,
         businessName?: string,
         preferredUsername?: string,
-        bankName?: string
+        bankName?: string,
+        whatsappId?: string
     ) {
-        const placeholderEmail = `${phone.replace(/\D/g, '')}@wa.secureship.ng`;
+        const stableWaId = whatsappId?.trim() || phone;
+        const placeholderEmail = `${stableWaId.replace(/\D/g, '') || phone.replace(/\D/g, '')}@wa.secureship.ng`;
         let user = await prisma.user.findFirst({
-            where: { OR: [{ phone }, { whatsappId: phone }, { email: placeholderEmail }] }
+            where: {
+                OR: [
+                    { phone },
+                    { whatsappId: stableWaId },
+                    { whatsappId: phone },
+                    { email: placeholderEmail },
+                    { email: `${phone.replace(/\D/g, '')}@wa.secureship.ng` }
+                ]
+            }
         });
 
         const cleanUsername = preferredUsername
@@ -146,7 +157,7 @@ export class VendorProvider {
                     username: uniqueUsername,
                     email: placeholderEmail,
                     phone,
-                    whatsappId: phone,
+                    whatsappId: stableWaId,
                     fullName: businessName || `Seller ${phone.slice(-4)}`,
                     passwordHash: crypto.randomBytes(32).toString('hex'),
                     tier: 'SMART_USER'

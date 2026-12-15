@@ -3,7 +3,7 @@ import { Queue, Worker } from 'bullmq';
 import prisma from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { generateRef } from '@/lib/crypto';
-import { createLoginLink, LOGIN_LINK_TTL_MINUTES, phoneVariants } from '@/lib/magicLink';
+import { buildWebUrl, createLoginLink, LOGIN_LINK_TTL_MINUTES, phoneVariants } from '@/lib/magicLink';
 import { ForensicsProvider } from '@/services/forensicsProvider';
 import { EscrowProvider } from '@/services/escrowProvider';
 import { DisputeProvider } from '@/services/disputeProvider';
@@ -110,8 +110,7 @@ async function buildPinSetupLink(phone: string): Promise<string> {
             expiresAt
         }
     });
-    const baseUrl = (process.env.WEB_APP_URL || 'https://bot.codegit.tech').replace(/\/$/, '');
-    return `${baseUrl}/pin/setup#token=${encodeURIComponent(token)}`;
+    return `${buildWebUrl('/pin/setup')}#token=${encodeURIComponent(token)}`;
 }
 
 async function sendMainMenu(replyTo: string, userKey: string) {
@@ -119,17 +118,43 @@ async function sendMainMenu(replyTo: string, userKey: string) {
     await WhatsAppService.sendInteractiveCard(replyTo, MAIN_MENU_TEXT);
 }
 
-async function handleOrdersMenu(phone: string, replyTo: string, userKey: string) {
-    const normPhone = normalizeNgPhone(phone);
-    const vendor = await prisma.vendorProfile.findUnique({ where: { phone: normPhone } });
+function collectSenderVariants(from: string, waId?: string): string[] {
+    const variants = new Set<string>();
+    for (const id of [from, waId]) {
+        if (!id) continue;
+        for (const variant of phoneVariants(id)) variants.add(variant);
+        const normalized = normalizeNgPhone(id);
+        if (normalized) variants.add(normalized);
+    }
+    return Array.from(variants).filter(Boolean);
+}
+
+async function findVendorBySender(from: string, waId?: string) {
+    const variants = collectSenderVariants(from, waId);
+    if (!variants.length) return null;
+    return prisma.vendorProfile.findFirst({
+        where: {
+            OR: [
+                { phone: { in: variants } },
+                { user: { OR: [{ phone: { in: variants } }, { whatsappId: { in: variants } }] } }
+            ]
+        },
+        include: { user: { select: { username: true } } }
+    });
+}
+
+async function handleOrdersMenu(phone: string, replyTo: string, userKey: string, waId?: string) {
+    const variants = collectSenderVariants(phone, waId);
+    const vendor = await findVendorBySender(phone, waId);
+    if (vendor?.phone && !variants.includes(vendor.phone)) variants.push(vendor.phone);
     const [sellerDeals, buyerDeals] = await Promise.all([
         prisma.escrowDeal.findMany({
-            where: { sellerPhone: normPhone },
+            where: { sellerPhone: { in: variants } },
             orderBy: { createdAt: 'desc' },
             take: 25
         }),
         prisma.escrowDeal.findMany({
-            where: { buyerPhone: normPhone, status: { in: ['PENDING_FUNDING', 'PARTIALLY_FUNDED', 'SETTLED_LOCKED', 'DISPATCHED'] } },
+            where: { buyerPhone: { in: variants }, status: { in: ['PENDING_FUNDING', 'PARTIALLY_FUNDED', 'SETTLED_LOCKED', 'DISPATCHED'] } },
             orderBy: { createdAt: 'desc' },
             take: 10
         })
@@ -207,7 +232,7 @@ async function handleOrdersMenu(phone: string, replyTo: string, userKey: string)
     }
 
     const magicLink = vendor?.magicBoardToken
-        ? `${process.env.APP_BASE_URL || 'https://yadakbot.muftipay.com'}/v/${vendor.magicBoardToken}`
+        ? buildWebUrl(`/v/${vendor.magicBoardToken}`)
         : 'Reply *3* to activate your 1-Tap Magic Board';
 
     await WhatsAppService.sendInteractiveList(
@@ -435,12 +460,15 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
             for (const msg of messages) {
                 const rawFrom = String(msg.from || '');
                 const from = normalizeNgPhone(rawFrom) || rawFrom;
+                const rawWaId = String(msg.waId || '');
+                const waId = normalizeNgPhone(rawWaId) || rawWaId;
                 const replyTo = String(msg.replyJid || rawFrom);
-                const userKey = from || replyTo;
+                const userKey = waId || from || replyTo;
                 const contextId = msg.context?.id as string | undefined;
                 const interactiveId = msg.interactive?.button_reply?.id || msg.interactive?.list_reply?.id || '';
                 const textBody: string = (msg.text?.body || interactiveId || '').trim();
 
+                try {
                 // 0. Global Reset / Menu Commands
                 if (/^(menu|hi|hello|hey|start|cancel|back|0)$/i.test(textBody)) {
                     await sendMainMenu(replyTo, userKey);
@@ -709,7 +737,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 }
 
                 if (/^(orders|my orders)$/i.test(textBody)) {
-                    await handleOrdersMenu(from, replyTo, userKey);
+                    await handleOrdersMenu(from, replyTo, userKey, waId);
                     continue;
                 }
 
@@ -898,7 +926,13 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                         continue;
                     }
                     const existing = await prisma.user.findUnique({ where: { username: clean } });
-                    if (existing && existing.phone !== from) {
+                    const senderVariants = collectSenderVariants(from, waId);
+                    const existingIsSelf = Boolean(
+                        existing &&
+                            ((existing.phone && senderVariants.includes(existing.phone)) ||
+                                (existing.whatsappId && senderVariants.includes(existing.whatsappId)))
+                    );
+                    if (existing && !existingIsSelf) {
                         await WhatsAppService.sendInteractiveCard(
                             replyTo,
                             `❌ *@${clean}* is already taken. Try another username:`
@@ -929,7 +963,8 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                             bankInfo.accountNumber,
                             session.data.businessName,
                             session.data.username,
-                            bankInfo.name
+                            bankInfo.name,
+                            waId || undefined
                         );
                         await clearBotSession(userKey);
                         await WhatsAppService.sendInteractiveCard(
@@ -964,21 +999,27 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                         await WhatsAppService.sendInteractiveCard(replyTo, `Please enter a valid price of at least ₦500 (e.g. \`25000\`).`);
                         continue;
                     }
-                    const vendor = await prisma.vendorProfile.findUnique({
-                        where: { phone: from },
-                        include: { user: { select: { username: true } } }
-                    });
-                    const handle = vendor?.user.username || from;
+                    const itemTitle = String(session.data?.itemTitle || 'Item').slice(0, 100);
+                    const vendor = await findVendorBySender(from, waId);
+                    if (!vendor) {
+                        await clearBotSession(userKey);
+                        await WhatsAppService.sendInteractiveCard(
+                            replyTo,
+                            `We couldn't find your seller profile. Reply *3* to complete your 30-second seller setup, then create your product link.`
+                        );
+                        continue;
+                    }
+                    const handle = vendor.user.username;
                     const fee = EscrowProvider.calculatePlatformFee(amount);
-                    const link = VendorProvider.buildProductLink(handle, session.data.itemTitle, amount);
+                    const link = VendorProvider.buildProductLink(handle, itemTitle, amount);
                     await clearBotSession(userKey);
                     await WhatsAppService.sendInteractiveCard(
                         replyTo,
                         `🔗 *Product Escrow Link Created!*\n` +
-                            `Item: *${session.data.itemTitle}*\n` +
+                            `Item: *${itemTitle}*\n` +
                             `Your Payout: *₦${amount.toLocaleString()}*\n` +
                             `Buyer Escrow Fee: ₦${fee.toLocaleString()} (Buyer pays ₦${(amount + fee).toLocaleString()})\n\n` +
-                            `Copyable caption:\n*BUY ${session.data.itemTitle} FROM @${handle} FOR ${amount}*\n\n` +
+                            `Copyable caption:\n*BUY ${itemTitle} FROM @${handle} FOR ${amount}*\n\n` +
                             `Clickable WhatsApp link:\n${link}\n\n` +
                             `When they tap it, SecureShip generates a single-use virtual account and notifies you once real money lands.`
                     );
@@ -1073,13 +1114,10 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 }
 
                 if (textBody === '3' || /^(sell|onboard|become a seller)$/i.test(textBody)) {
-                    const existingVendor = await prisma.vendorProfile.findUnique({
-                        where: { phone: from },
-                        include: { user: { select: { username: true } } }
-                    });
+                    const existingVendor = await findVendorBySender(from, waId);
                     if (existingVendor) {
                         const storeLink = VendorProvider.buildWaMeLink(`@${existingVendor.user.username}`);
-                        const boardLink = `${process.env.APP_BASE_URL || 'https://yadakbot.muftipay.com'}/v/${existingVendor.magicBoardToken}`;
+                        const boardLink = buildWebUrl(`/v/${existingVendor.magicBoardToken}`);
                         await WhatsAppService.sendInteractiveCard(
                             replyTo,
                             `🏪 *Your Seller Profile*\n` +
@@ -1101,7 +1139,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 }
 
                 if (textBody === '4' || /^(link|create link|product link)$/i.test(textBody)) {
-                    const existingVendor = await prisma.vendorProfile.findUnique({ where: { phone: from } });
+                    const existingVendor = await findVendorBySender(from, waId);
                     if (!existingVendor) {
                         await setBotSession(userKey, 'ONBOARD_NAME', {});
                         await WhatsAppService.sendInteractiveCard(
@@ -1119,7 +1157,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 }
 
                 if (textBody === '5') {
-                    await handleOrdersMenu(from, replyTo, userKey);
+                    await handleOrdersMenu(from, replyTo, userKey, waId);
                     continue;
                 }
 
@@ -1133,7 +1171,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 }
 
                 if (textBody === '7' || /^(web|app|dashboard|web dashboard|portal|website)$/i.test(textBody)) {
-                    const variants = phoneVariants(from);
+                    const variants = collectSenderVariants(from, waId);
                     const user = await prisma.user.findFirst({
                         where: { OR: [{ phone: { in: variants } }, { whatsappId: { in: variants } }] },
                         select: { id: true, isSuspended: true, deletedAt: true }
@@ -1184,6 +1222,21 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
 
                 // 11. Default Main Menu
                 await sendMainMenu(replyTo, userKey);
+                } catch (error: any) {
+                    logger.error('WhatsApp message processing failed', error, {
+                        from,
+                        replyTo,
+                        step: 'message'
+                    });
+                    try {
+                        await WhatsAppService.sendInteractiveCard(
+                            replyTo,
+                            `❌ Something went wrong while processing your message. Please reply *0* for the menu and try again.`
+                        );
+                    } catch (fallbackError: any) {
+                        logger.error('Failed to send WhatsApp error fallback', fallbackError, { to: replyTo });
+                    }
+                }
             }
         }
     }
@@ -1201,7 +1254,7 @@ export async function startWhatsAppWorker(): Promise<Worker | null> {
         async (job) => {
             await processWhatsAppPayload(job.data);
         },
-        { connection: getRedisConnectionConfig() }
+        { connection: getRedisConnectionConfig(), lockDuration: 120000 }
     );
 
     worker.on('failed', (job, err) => {

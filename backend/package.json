@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch script.ts",
-    "build": "prisma generate && tsc && tsc-alias && node -e \"require('node:fs').cpSync('public', 'dist/public', { recursive: true })\"",
+    "build": "prisma generate && tsc && tsc-alias && node scripts/copy-runtime-assets.cjs",
     "start": "node dist/script.js",
     "test:server": "node test-server.cjs",
     "db:generate": "prisma generate",

@@ -41,9 +41,10 @@ COOKIE_SAMESITE=lax
 # Leave COOKIE_DOMAIN unset: cookies must bind to bot.codegit.tech via this app's proxy.
 ```
 
-`APP_BASE_URL` is the API origin because the vendor 1-Tap Order Board is served at
-`https://yadakbot.muftipay.com/v/<token>`. `WEB_APP_URL` is the web app origin used by WhatsApp
-magic links and PIN setup links.
+`APP_BASE_URL` is the API origin used for webhooks. Every user-facing link — WhatsApp magic
+links, PIN setup, and the vendor 1-Tap Order Board — uses `WEB_APP_URL`, so vendors open
+`https://bot.codegit.tech/v/<token>` on this app. The API redirects legacy `/v/<token>` requests
+to the same frontend page.
 
 ## Local development
 

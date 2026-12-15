@@ -63,7 +63,8 @@ export function startWhatsAppWebClient(): Client {
             }
 
             const rawJid = String(message.from || '');
-            let from = stripJid(rawJid);
+            const waId = stripJid(rawJid);
+            let from = waId;
 
             // Resolve real phone number when WhatsApp sends an @lid JID
             if (rawJid.endsWith('@lid')) {
@@ -115,6 +116,7 @@ export function startWhatsAppWebClient(): Client {
                                     messages: [
                                         {
                                             from,
+                                            waId,
                                             replyJid: rawJid,
                                             type: mediaPayload ? mediaPayload.type : 'text',
                                             text: { body: message.body || '' },
