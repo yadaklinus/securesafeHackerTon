@@ -86,8 +86,14 @@ At minimum, set:
   sets the cookies on `bot.codegit.tech`
 - `ENABLE_WORKERS=true`
 - `ENABLE_WHATSAPP_WEB=true`
+- `FLW_WEBHOOK_HASH` set to the exact **secret hash** from the Flutterwave
+  dashboard webhook settings (not the API secret key). If it is missing or still
+  a `your_...` placeholder, Flutterwave webhooks are rejected with HTTP 503
+  rather than accepted unsigned. Register the webhook URL as
+  `https://yadakbot.muftipay.com/api/v1/webhook/payment`.
 - Payment provider credentials and webhook secrets required by your enabled
-  payment routes
+  payment routes. Collections, vendor transfers, and refunds each stay pending
+  until Flutterwave confirms them; a queued transfer is never treated as paid.
 
 The web app on `https://bot.codegit.tech` needs:
 

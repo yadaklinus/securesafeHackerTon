@@ -418,7 +418,12 @@ export function DashboardShell() {
       setReleasePin("");
       if (mobileOpenDealId === reference) setMobileOpenDealId(null);
       await loadDeals("refresh");
-      triggerToast(`Funds released to seller — receipt ${response.data.receiptNumber}`);
+      const payoutStatus = response.data.payout?.status;
+      triggerToast(
+        payoutStatus === "SUCCESS"
+          ? `Funds released to seller — receipt ${response.data.receiptNumber}`
+          : `Release approved — the bank is confirming the payout (receipt ${response.data.receiptNumber})`,
+      );
     } catch (error) {
       setReleaseError(error instanceof Error ? error.message : "Could not release the funds.");
     } finally {

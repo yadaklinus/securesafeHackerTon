@@ -41,4 +41,17 @@ export async function acquireIdempotencyLock(key: string, ttlSeconds = 86400): P
     }
 }
 
+/**
+ * Release an idempotency key so a failed webhook can be retried by the
+ * provider. Only call this when processing did NOT commit.
+ */
+export async function releaseIdempotencyLock(key: string): Promise<void> {
+    try {
+        await ensureRedisConnected();
+        await redisClient.del(`idem:${key}`);
+    } catch (error: any) {
+        console.warn('[Redis Idempotency Release Error]:', error.message);
+    }
+}
+
 export default redisClient;

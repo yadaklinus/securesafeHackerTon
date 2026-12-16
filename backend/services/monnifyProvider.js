@@ -255,9 +255,49 @@ const createDynamicAccount = async (amount, customerName, customerEmail, payment
     };
 };
 
+/**
+ * Refund a completed collection. Monnify expects the original transaction
+ * reference and a unique refund reference; the refund is asynchronous.
+ */
+const refundTransaction = async (transactionReference, amount, refundReference, refundReason) => {
+    const token = await getAccessToken();
+    const response = await axios.post(
+        `${MONNIFY_BASE_URL}/api/v1/refunds`,
+        {
+            transactionReference,
+            refundAmount: amount,
+            refundReference,
+            refundReason
+        },
+        { headers: { Authorization: `Bearer ${token}` } }
+    );
+
+    const body = response.data;
+    if (!body.requestSuccessful) {
+        throw new Error(body.responseMessage || 'Monnify refund failed');
+    }
+    return body.responseBody || {};
+};
+
+const verifyRefund = async (refundReference) => {
+    const token = await getAccessToken();
+    const response = await axios.get(
+        `${MONNIFY_BASE_URL}/api/v1/refunds/${encodeURIComponent(refundReference)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+    );
+
+    const body = response.data;
+    if (!body.requestSuccessful) {
+        throw new Error(body.responseMessage || 'Monnify refund lookup failed');
+    }
+    return body.responseBody || {};
+};
+
 module.exports = {
     initializePayment,
     verifyTransaction,
     createVirtualAccount,
-    createDynamicAccount
+    createDynamicAccount,
+    refundTransaction,
+    verifyRefund
 };

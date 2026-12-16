@@ -173,11 +173,30 @@ enum EscrowStatus {
   PARTIALLY_FUNDED
   SETTLED_LOCKED
   DISPATCHED
+  RELEASE_PENDING // Buyer (or the timer) approved release; vendor transfer is in flight
   RELEASED
   DISPUTED
+  REFUND_PENDING // Refund requested; provider has not confirmed the money returned yet
   REFUNDED
   EXPIRED
   CANCELLED
+}
+
+enum PayoutStatus {
+  NOT_STARTED
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+  BLOCKED // Seller must fix payout bank details before another attempt
+}
+
+enum RefundStatus {
+  NONE
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
 }
 
 enum DealCategory {
@@ -218,6 +237,10 @@ model EscrowDeal {
 
   // Security & Handover
   releasePinHash        String?
+  releasePinAttempts    Int          @default(0)
+  releasePinLockedUntil DateTime?
+  releaseAuthorizedAt   DateTime?
+  releaseChannel        String?      // WEB | WHATSAPP | AUTO | DISPUTE
   riderDeliveryCodeHash String?
   whatsappContextId     String?      // Meta message ID for swipe-reply order updates
   dispatchedAt          DateTime?
@@ -229,6 +252,32 @@ model EscrowDeal {
   settledAt             DateTime?
   releasedAt            DateTime?
   metadata              Json?
+
+  // Vendor payout lifecycle. RELEASED is written only after the processor
+  // confirms the transfer, never when the buyer merely authorizes it.
+  payoutStatus         PayoutStatus @default(NOT_STARTED)
+  payoutReference      String?      @unique
+  payoutProviderId     String?
+  payoutProviderStatus String?
+  payoutAmount         Decimal?     @db.Decimal(15, 2)
+  payoutReceiptNumber  String?      @unique
+  payoutAttempts       Int          @default(0)
+  payoutLastAttemptAt  DateTime?
+  payoutLastError      String?
+  payoutCompletedAt    DateTime?
+
+  // Buyer refund lifecycle. REFUNDED is written only after the processor
+  // confirms the money was returned, never when a refund is merely requested.
+  refundStatus         RefundStatus @default(NONE)
+  refundReference      String?      @unique
+  refundProviderId     String?
+  refundProviderStatus String?
+  refundAmount         Decimal?     @db.Decimal(15, 2)
+  refundAttempts       Int          @default(0)
+  refundLastAttemptAt  DateTime?
+  refundLastError      String?
+  refundRequestedAt    DateTime?
+  refundCompletedAt    DateTime?
 
   ledgerEntries       LedgerEntry[]
   dispute             Dispute?
@@ -245,6 +294,8 @@ model EscrowDeal {
   @@index([status, fundingExpiresAt])
   @@index([status, riderArrivedAt])
   @@index([status, autoReleaseAt])
+  @@index([status, payoutStatus, payoutLastAttemptAt])
+  @@index([status, refundStatus, refundLastAttemptAt])
   @@index([whatsappContextId])
 }
 

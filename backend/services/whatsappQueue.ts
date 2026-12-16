@@ -118,6 +118,33 @@ async function sendMainMenu(replyTo: string, userKey: string) {
     await WhatsAppService.sendInteractiveCard(replyTo, MAIN_MENU_TEXT);
 }
 
+function buyerReleaseMessage(orderTag: string, status: string, receiptNumber?: string | null): string {
+    const receipt = receiptNumber ? `\nNRS Receipt: ${receiptNumber}` : '';
+    if (status === 'SUCCESS') {
+        return `✅ *Payout Released for ${orderTag}!*${receipt}`;
+    }
+    if (status === 'PENDING' || status === 'PROCESSING') {
+        return `✅ *Release approved for ${orderTag}.*\nThe bank transfer is processing. You will be notified when it confirms.${receipt}`;
+    }
+    return `⚠️ *Release approved for ${orderTag}*, but the seller payout needs attention. Our team will review it.${receipt}`;
+}
+
+function sellerReleaseMessage(
+    orderTag: string,
+    amount: number,
+    status: string,
+    receiptNumber?: string | null
+): string {
+    const receipt = receiptNumber ? `\nReceipt: ${receiptNumber}` : '';
+    if (status === 'SUCCESS') {
+        return `💰 *${orderTag} payout sent!*\n₦${amount.toLocaleString()} has been sent to your bank account.${receipt}`;
+    }
+    if (status === 'PENDING' || status === 'PROCESSING') {
+        return `⏳ *${orderTag} release approved.*\n₦${amount.toLocaleString()} is being transferred to your bank account. You will be notified when the bank confirms it.${receipt}`;
+    }
+    return `⚠️ *${orderTag} release approved*, but the payout could not be sent yet. Please check your payout bank details or contact support.${receipt}`;
+}
+
 function collectSenderVariants(from: string, waId?: string): string[] {
     const variants = new Set<string>();
     for (const id of [from, waId]) {
@@ -154,7 +181,7 @@ async function handleOrdersMenu(phone: string, replyTo: string, userKey: string,
             take: 25
         }),
         prisma.escrowDeal.findMany({
-            where: { buyerPhone: { in: variants }, status: { in: ['PENDING_FUNDING', 'PARTIALLY_FUNDED', 'SETTLED_LOCKED', 'DISPATCHED'] } },
+            where: { buyerPhone: { in: variants }, status: { in: ['PENDING_FUNDING', 'PARTIALLY_FUNDED', 'SETTLED_LOCKED', 'DISPATCHED', 'RELEASE_PENDING', 'REFUND_PENDING'] } },
             orderBy: { createdAt: 'desc' },
             take: 10
         })
@@ -170,7 +197,9 @@ async function handleOrdersMenu(phone: string, replyTo: string, userKey: string,
 
     const paid = sellerDeals.filter((d) => d.status === 'SETTLED_LOCKED');
     const dispatched = sellerDeals.filter((d) => d.status === 'DISPATCHED');
+    const payoutPending = sellerDeals.filter((d) => d.status === 'RELEASE_PENDING');
     const completed = sellerDeals.filter((d) => d.status === 'RELEASED');
+    const refundPending = buyerDeals.filter((d) => d.status === 'REFUND_PENDING');
 
     const sections: ListSection[] = [];
     const actionMap: string[] = [];
@@ -202,6 +231,28 @@ async function handleOrdersMenu(phone: string, replyTo: string, userKey: string,
                     description: `${d.itemTitle} | Reply # if rider arrived`
                 };
             })
+        });
+    }
+
+    if (payoutPending.length) {
+        sections.push({
+            title: `Selling - Payout Processing (${payoutPending.length})`,
+            rows: payoutPending.slice(0, 10).map((d) => ({
+                id: `VIEW_${d.reference}`,
+                title: `${d.orderTag} - PAYOUT PENDING`,
+                description: `${d.itemTitle} | ₦${Number(d.itemAmount).toLocaleString()} being transferred`
+            }))
+        });
+    }
+
+    if (refundPending.length) {
+        sections.push({
+            title: `Buying - Refund Processing (${refundPending.length})`,
+            rows: refundPending.slice(0, 5).map((d) => ({
+                id: `VIEW_${d.reference}`,
+                title: `${d.orderTag} - REFUND PENDING`,
+                description: `${d.itemTitle} | ₦${Number(d.refundAmount ?? d.totalAmount).toLocaleString()} being returned`
+            }))
         });
     }
 
@@ -295,12 +346,16 @@ async function createAndNotifyEscrow(
             itemAmount,
             deliveryFee: 0,
             platformFee,
-            totalAmount
+            totalAmount,
+            metadata: {
+                buyerReplyJid,
+                buyerWaId: buyerPhone
+            }
         }
     });
 
     if (vendorByHandle) {
-        await finalizeAndSendPaymentAccount(created.id, sellerPhone);
+        await finalizeAndSendPaymentAccount(created.id, sellerPhone, buyerReplyJid);
         return;
     }
 
@@ -340,21 +395,52 @@ async function createAndNotifyEscrow(
     }
 }
 
-async function finalizeAndSendPaymentAccount(dealId: string, sellerReplyTo: string) {
+function sameRecipient(a?: string, b?: string): boolean {
+    const da = String(a || '').replace(/\D/g, '');
+    const db = String(b || '').replace(/\D/g, '');
+    return Boolean(da && db && da === db);
+}
+
+function getBuyerReplyTarget(deal: any): string {
+    const metadata = deal?.metadata;
+    if (
+        metadata &&
+        typeof metadata === 'object' &&
+        typeof metadata.buyerReplyJid === 'string' &&
+        metadata.buyerReplyJid
+    ) {
+        return metadata.buyerReplyJid;
+    }
+    return String(deal?.buyerPhone || '');
+}
+
+async function finalizeAndSendPaymentAccount(
+    dealId: string,
+    sellerReplyTo: string,
+    buyerReplyTo?: string
+) {
+    const deal = await prisma.escrowDeal.findUnique({ where: { id: dealId } });
+    const buyerTarget = buyerReplyTo || getBuyerReplyTarget(deal) || sellerReplyTo;
     let provisioned: any;
     try {
         provisioned = await EscrowProvider.provisionVirtualAccount(dealId);
     } catch (err: any) {
         await prisma.escrowDeal.update({ where: { id: dealId }, data: { status: 'CANCELLED' } });
         await WhatsAppService.sendInteractiveCard(
-            sellerReplyTo,
+            buyerTarget,
             `❌ *Could not generate payment account:* ${err.message}`
         );
+        if (sellerReplyTo && !sameRecipient(sellerReplyTo, buyerTarget)) {
+            await WhatsAppService.sendInteractiveCard(
+                sellerReplyTo,
+                `❌ *Could not generate payment account for ${deal?.orderTag || 'this order'}:* ${err.message}`
+            );
+        }
         return;
     }
 
     await WhatsAppService.sendInteractiveCard(
-        provisioned.buyerPhone,
+        buyerTarget,
         `🔒 *Seller Confirmed ${provisioned.orderTag}!*\n` +
             `Item: *${provisioned.itemTitle}*\n` +
             `Price: ₦${Number(provisioned.itemAmount).toLocaleString()}\n` +
@@ -367,10 +453,12 @@ async function finalizeAndSendPaymentAccount(dealId: string, sellerReplyTo: stri
             `⏳ We'll notify the seller automatically once bank settlement confirms.`
     );
 
-    await WhatsAppService.sendInteractiveCard(
-        sellerReplyTo,
-        `✅ *${provisioned.orderTag}* confirmed at ₦${Number(provisioned.itemAmount).toLocaleString()}. Payment account sent to buyer.`
-    );
+    if (sellerReplyTo && !sameRecipient(sellerReplyTo, buyerTarget)) {
+        await WhatsAppService.sendInteractiveCard(
+            sellerReplyTo,
+            `✅ *${provisioned.orderTag}* confirmed at ₦${Number(provisioned.itemAmount).toLocaleString()}. Payment account sent to buyer.`
+        );
+    }
 }
 
 async function handleActionId(actionId: string, from: string, replyTo: string) {
@@ -380,7 +468,9 @@ async function handleActionId(actionId: string, from: string, replyTo: string) {
             const res = await EscrowProvider.cancelUnshippedDeal(ref, 'Seller missed 48-hour dispatch SLA');
             await WhatsAppService.sendInteractiveCard(
                 replyTo,
-                `✅ *Refund initiated for ${res.deal.orderTag}.*\n₦${res.refundAmount.toLocaleString()} is marked for return to the buyer.`
+                res.refund.status === 'SUCCESS'
+                    ? `✅ *${res.deal.orderTag} refunded.* ₦${res.refundAmount.toLocaleString()} has been returned to your payment method.`
+                    : `✅ *Refund approved for ${res.deal.orderTag}.* ₦${res.refundAmount.toLocaleString()} is being returned to your payment method. You will be notified when the bank confirms it.`
             );
             await WhatsAppService.sendInteractiveCard(
                 res.deal.sellerPhone,
@@ -409,7 +499,7 @@ async function handleActionId(actionId: string, from: string, replyTo: string) {
                     `⏱️ Auto-Release Timer: *${windowHours} hours* (${deadlineStr}). If buyer does not dispute with proof before then, funds release automatically.`
             );
             await WhatsAppService.sendInteractiveCard(
-                deal.buyerPhone,
+                getBuyerReplyTarget(deal),
                 `🚚 *${deal.orderTag}* (${deal.itemTitle}) is on the way!\n\n` +
                     `⏱️ *Auto-Release Timer (${windowHours}h):* If you do not open a dispute with photo proof before *${deadlineStr}*, ₦${Number(deal.itemAmount).toLocaleString()} auto-releases to the seller.\n\n` +
                     `Once inspected, reply with your *4-digit Release PIN* to pay immediately.`,
@@ -464,6 +554,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 const waId = normalizeNgPhone(rawWaId) || rawWaId;
                 const replyTo = String(msg.replyJid || rawFrom);
                 const userKey = waId || from || replyTo;
+                const senderVariants = collectSenderVariants(from, waId);
                 const contextId = msg.context?.id as string | undefined;
                 const interactiveId = msg.interactive?.button_reply?.id || msg.interactive?.list_reply?.id || '';
                 const textBody: string = (msg.text?.body || interactiveId || '').trim();
@@ -513,7 +604,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                             await prisma.escrowDeal.update({ where: { id: deal.id }, data: { status: 'CANCELLED' } });
                             await WhatsAppService.sendInteractiveCard(replyTo, `❌ Order *${deal.orderTag}* cancelled.`);
                             await WhatsAppService.sendInteractiveCard(
-                                deal.buyerPhone,
+                                getBuyerReplyTarget(deal),
                                 `❌ Seller declined order *${deal.orderTag}* (${deal.itemTitle}). No payment was made.`
                             );
                             continue;
@@ -554,7 +645,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                             });
                             await WhatsAppService.sendInteractiveCard(replyTo, `❌ Order *${pendingConfirmation.orderTag}* cancelled.`);
                             await WhatsAppService.sendInteractiveCard(
-                                pendingConfirmation.buyerPhone,
+                                getBuyerReplyTarget(pendingConfirmation),
                                 `❌ Seller declined order *${pendingConfirmation.orderTag}* (${pendingConfirmation.itemTitle}).`
                             );
                         }
@@ -624,7 +715,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                             `✅ *3rd-Party Delivery Confirmed for ${deal.orderTag}!*`
                         );
                         await WhatsAppService.sendInteractiveCard(
-                            deal.buyerPhone,
+                            getBuyerReplyTarget(deal),
                             `📦 Rider confirmed delivery of *${deal.orderTag}* (${deal.itemTitle}) using the 4-digit delivery code.\n\nReply with your *4-digit Release PIN* to pay the seller, or *DISPUTE* with photo proof before the timer ends.`
                         );
                     } catch (err: any) {
@@ -1036,17 +1127,25 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                     const deal = await prisma.escrowDeal.findFirst({
                         where: {
                             orderTag,
-                            buyerPhone: from,
+                            buyerPhone: { in: senderVariants },
                             status: { in: ['SETTLED_LOCKED', 'DISPATCHED'] }
                         }
                     });
                     if (deal) {
                         try {
                             const res = await EscrowProvider.releaseWithPin(deal.reference, pin);
-                            await WhatsAppService.sendInteractiveCard(replyTo, `✅ *Payout Released for ${deal.orderTag}!*\nNRS Receipt: ${res.receiptNumber}`);
+                            await WhatsAppService.sendInteractiveCard(
+                                replyTo,
+                                buyerReleaseMessage(deal.orderTag, res.payout.status, res.receiptNumber)
+                            );
                             await WhatsAppService.sendInteractiveCard(
                                 deal.sellerPhone,
-                                `💰 *${deal.orderTag} RELEASED!*\n₦${Number(deal.itemAmount).toLocaleString()} has been sent to your bank account.\nReceipt: ${res.receiptNumber}`
+                                sellerReleaseMessage(
+                                    deal.orderTag,
+                                    res.sellerPayoutAmount,
+                                    res.payout.status,
+                                    res.receiptNumber
+                                )
                             );
                         } catch (err: any) {
                             await WhatsAppService.sendInteractiveCard(replyTo, `❌ PIN check failed: ${err.message}`);
@@ -1057,9 +1156,12 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                     continue;
                 }
 
-                if (/^\d{4}$/.test(textBody)) {
+                if (session.step === 'IDLE' && /^\d{4}$/.test(textBody)) {
                     const activeDeals = await prisma.escrowDeal.findMany({
-                        where: { buyerPhone: from, status: { in: ['SETTLED_LOCKED', 'DISPATCHED'] } },
+                        where: {
+                            buyerPhone: { in: senderVariants },
+                            status: { in: ['SETTLED_LOCKED', 'DISPATCHED'] }
+                        },
                         orderBy: { createdAt: 'desc' },
                         take: 10
                     });
@@ -1070,11 +1172,16 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                             const res = await EscrowProvider.releaseWithPin(activeDeal.reference, textBody);
                             await WhatsAppService.sendInteractiveCard(
                                 replyTo,
-                                `✅ *Payout Released for ${activeDeal.orderTag}!*\nNRS Receipt: ${res.receiptNumber}\nThank you for using SecureShip.`
+                                buyerReleaseMessage(activeDeal.orderTag, res.payout.status, res.receiptNumber)
                             );
                             await WhatsAppService.sendInteractiveCard(
                                 activeDeal.sellerPhone,
-                                `💰 *${activeDeal.orderTag} RELEASED!*\n₦${Number(activeDeal.itemAmount).toLocaleString()} has been sent to your bank account.\nReceipt: ${res.receiptNumber}`
+                                sellerReleaseMessage(
+                                    activeDeal.orderTag,
+                                    res.sellerPayoutAmount,
+                                    res.payout.status,
+                                    res.receiptNumber
+                                )
                             );
                         } catch (err: any) {
                             await WhatsAppService.sendInteractiveCard(replyTo, `❌ PIN check failed: ${err.message}`);
@@ -1165,7 +1272,7 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                     const setupLink = await buildPinSetupLink(from);
                     await WhatsAppService.sendInteractiveCard(
                         replyTo,
-                        `🔐 *Set or change your Release PIN securely*\nOpen this private link on a trusted device:\n${setupLink}\n\nThe link expires in 10 minutes. Never share it or enter your PIN in WhatsApp chat.`
+                        `🔐 *Set or change your Release PIN securely*\nOpen this private link on a trusted device:\n${setupLink}\n\nThe link expires in 10 minutes. SecureShip will never ask for your bank PIN, OTP, BVN, or card details in chat. Your 4-digit SecureShip Release PIN is only used to release an inspected order.`
                     );
                     continue;
                 }

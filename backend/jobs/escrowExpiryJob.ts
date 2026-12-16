@@ -5,12 +5,33 @@ import { logger } from '@/lib/logger';
 import { EscrowProvider } from '@/services/escrowProvider';
 import { WhatsAppService } from '@/services/whatsappService';
 
+function payoutMessage(orderTag: string, amount: number, status: string, receiptNumber?: string | null): string {
+    if (status === 'SUCCESS') {
+        return `💰 *${orderTag} Auto-Released!* Inspection window ended with no dispute. ₦${amount.toLocaleString()} sent to your bank.${receiptNumber ? ` Receipt: ${receiptNumber}` : ''}`;
+    }
+    if (status === 'PENDING' || status === 'PROCESSING') {
+        return `⏳ *${orderTag} release approved.* ₦${amount.toLocaleString()} is being transferred to your payout account. You will be notified when the bank confirms it.`;
+    }
+    return `⚠️ *${orderTag} release approved*, but the payout could not be sent yet. Please check your payout bank details or contact support.`;
+}
+
+function refundMessage(orderTag: string, amount: number, status: string): string {
+    if (status === 'SUCCESS') {
+        return `✅ *${orderTag} refunded.* ₦${amount.toLocaleString()} has been returned to your original payment method.`;
+    }
+    if (status === 'PENDING' || status === 'PROCESSING') {
+        return `⏳ *${orderTag} refund approved.* ₦${amount.toLocaleString()} is being returned to your payment method. Bank posting can take a few working days.`;
+    }
+    return `⚠️ *${orderTag} refund approved*, but the processor has not confirmed it yet. Our team is monitoring it and will retry automatically.`;
+}
+
 /**
  * Escrow Lifecycle, Auto-Release & Anti-Buyer-Fraud Cron Job
  * - Expires unpaid PENDING_FUNDING deals after 24h
  * - Auto-releases DISPATCHED deals past autoReleaseAt (silence = approval)
  * - Auto-releases DISPUTED deals if buyer fails to submit photo/video proof within 24h (penalizes fake disputers)
- * - Auto-releases delivery fee if buyer ghosts rider for > 2 hours after rider arrival
+ * - Refunds the buyer's item + platform fee if the buyer ghosts the rider for > 2 hours
+ * - Reconciles queued vendor payouts and buyer refunds with the processor
  */
 export function startEscrowExpiryJob() {
     cron.schedule('*/5 * * * *', async () => {
@@ -42,11 +63,18 @@ export function startEscrowExpiryJob() {
                     await Promise.allSettled([
                         WhatsAppService.sendInteractiveCard(
                             deal.sellerPhone,
-                            `💰 *${deal.orderTag} Auto-Released!* Inspection window ended with no dispute. ₦${res.sellerPayoutAmount.toLocaleString()} sent to your bank. Receipt: ${res.receiptNumber}`
+                            payoutMessage(
+                                deal.orderTag,
+                                res.sellerPayoutAmount,
+                                res.payout.status,
+                                res.receiptNumber
+                            )
                         ),
                         WhatsAppService.sendInteractiveCard(
                             deal.buyerPhone,
-                            `✅ *${deal.orderTag}* inspection window ended with no dispute—funds have been released to the seller.`
+                            res.payout.status === 'SUCCESS'
+                                ? `✅ *${deal.orderTag}* inspection window ended with no dispute—funds have been released to the seller.`
+                                : `✅ *${deal.orderTag}* inspection window ended with no dispute—release is approved and the seller's payout is being processed.`
                         )
                     ]);
                 }
@@ -93,6 +121,16 @@ export function startEscrowExpiryJob() {
             for (const deal of unprovedDisputes) {
                 if (deal.dispute?.status === 'OPEN') {
                     const res = await EscrowProvider.autoReleaseToSeller(deal.id, 'No dispute proof within 24h');
+                    if (!res) {
+                        // The deal changed state (e.g. proof arrived, or another
+                        // worker resolved it) between the query and the action.
+                        // Never penalize a buyer or resolve a dispute unless the
+                        // seller's release was actually authorized.
+                        logger.warn('Skipped unproved-dispute auto-release; deal state changed', {
+                            dealReference: deal.reference
+                        });
+                        continue;
+                    }
                     await prisma.dispute.update({
                         where: { id: deal.dispute.id },
                         data: {
@@ -113,16 +151,22 @@ export function startEscrowExpiryJob() {
                             await prisma.user.update({ where: { id: buyer.id }, data: { canReport: false } });
                         }
                     }
-                    if (res) {
-                        await WhatsAppService.sendInteractiveCard(
-                            deal.sellerPhone,
-                            `💰 *${deal.orderTag} Released!* Buyer failed to submit dispute proof within 24h. ₦${res.sellerPayoutAmount.toLocaleString()} paid.`
-                        );
-                    }
+                    await WhatsAppService.sendInteractiveCard(
+                        deal.sellerPhone,
+                        payoutMessage(
+                            deal.orderTag,
+                            res.sellerPayoutAmount,
+                            res.payout.status,
+                            res.receiptNumber
+                        )
+                    );
                 }
             }
 
-            // 4. Rider-ghosting protection (2 hours after riderArrivedAt)
+            // 5. Rider-ghosting protection (2 hours after riderArrivedAt).
+            // The buyer is refunded the item + platform fee; the delivery fee is
+            // retained for the rider. REFUNDED is only written after the
+            // processor confirms the money actually returned.
             const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000);
             const ghostedDeals = await prisma.escrowDeal.findMany({
                 where: {
@@ -133,32 +177,36 @@ export function startEscrowExpiryJob() {
             });
 
             for (const deal of ghostedDeals) {
-                await prisma.$transaction(async (tx) => {
-                    await tx.escrowDeal.update({
-                        where: { id: deal.id },
-                        data: { status: 'REFUNDED' }
+                try {
+                    const result = await EscrowProvider.refundRiderGhostedDeal(
+                        deal,
+                        'Rider-ghosting protection: buyer unavailable after rider arrival'
+                    );
+                    await Promise.allSettled([
+                        WhatsAppService.sendInteractiveCard(
+                            deal.buyerPhone,
+                            refundMessage(deal.orderTag, result.refundAmount, result.refund.status)
+                        ),
+                        WhatsAppService.sendInteractiveCard(
+                            deal.sellerPhone,
+                            `ℹ️ ${deal.orderTag}: the buyer was unavailable after the rider arrived. The item amount is being refunded to the buyer; the delivery fee is retained for the rider.`
+                        )
+                    ]);
+                    logger.info('Processed rider-ghosting protection', {
+                        dealReference: deal.reference,
+                        refundStatus: result.refund.status
                     });
-                    await tx.ledgerEntry.createMany({
-                        data: [
-                            {
-                                dealId: deal.id,
-                                type: 'DELIVERY_FEE',
-                                direction: 'DEBIT',
-                                amount: deal.deliveryFee,
-                                description: `Auto-released rider logistics fee (buyer unavailable) for ${deal.orderTag}`
-                            },
-                            {
-                                dealId: deal.id,
-                                type: 'BUYER_REFUND',
-                                direction: 'DEBIT',
-                                amount: deal.itemAmount,
-                                description: `Item principal refunded after rider-ghosting settlement for ${deal.orderTag}`
-                            }
-                        ]
+                } catch (error: any) {
+                    logger.error('Rider-ghosting refund failed', {
+                        dealReference: deal.reference,
+                        error: error?.message
                     });
-                });
-                logger.info('Processed rider-ghosting protection', { dealReference: deal.reference });
+                }
             }
+
+            // 6. Reconcile queued transfers and refunds with the processor.
+            await EscrowProvider.reconcilePayouts(10);
+            await EscrowProvider.reconcileRefunds(10);
         });
     });
 }

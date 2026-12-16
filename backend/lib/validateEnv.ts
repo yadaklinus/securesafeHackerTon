@@ -16,6 +16,10 @@ const envSchema = z.object({
 
 export type EnvConfig = z.infer<typeof envSchema>;
 
+function isRealSecret(value?: string): boolean {
+    return Boolean(value && !value.includes('your_') && value.trim().length > 6);
+}
+
 export function validateEnv(): EnvConfig {
     const parsed = envSchema.safeParse(process.env);
 
@@ -26,6 +30,23 @@ export function validateEnv(): EnvConfig {
         });
         console.error("\nProcess exiting due to invalid environment variables.\n");
         process.exit(1);
+    }
+
+    // A configured Flutterwave API key without a real webhook hash silently
+    // breaks collections, payouts, and refunds. Fail fast in production instead
+    // of accepting orders that can never settle.
+    if (isRealSecret(process.env.FLW_SECRET_KEY) && !isRealSecret(process.env.FLW_WEBHOOK_HASH)) {
+        if (parsed.data.NODE_ENV === 'production') {
+            console.error("\n\x1b[41m\x1b[37m FATAL: FLW_WEBHOOK_HASH is not configured \x1b[0m");
+            console.error(
+                "\x1b[31m  ✖ Set FLW_WEBHOOK_HASH to the secret hash from the Flutterwave dashboard. " +
+                    "Without it, every Flutterwave webhook is rejected and payments cannot settle.\x1b[0m\n"
+            );
+            process.exit(1);
+        }
+        console.warn(
+            '\x1b[33m[env] FLW_WEBHOOK_HASH is missing or still a placeholder; Flutterwave webhooks will be rejected until it is set.\x1b[0m'
+        );
     }
 
     return parsed.data;

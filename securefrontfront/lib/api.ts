@@ -42,8 +42,10 @@ export type EscrowStatus =
   | "PARTIALLY_FUNDED"
   | "SETTLED_LOCKED"
   | "DISPATCHED"
+  | "RELEASE_PENDING"
   | "RELEASED"
   | "DISPUTED"
+  | "REFUND_PENDING"
   | "REFUNDED"
   | "EXPIRED"
   | "CANCELLED";
@@ -88,6 +90,11 @@ export interface ApiEscrowDeal {
   itemTitle: string;
   category: string;
   status: EscrowStatus;
+  payoutStatus?: "NOT_STARTED" | "PENDING" | "PROCESSING" | "SUCCESS" | "FAILED" | "BLOCKED" | null;
+  payoutReceiptNumber?: string | null;
+  payoutCompletedAt?: string | null;
+  refundStatus?: "NONE" | "PENDING" | "PROCESSING" | "SUCCESS" | "FAILED" | null;
+  refundCompletedAt?: string | null;
   itemAmount: string | number;
   deliveryFee: string | number;
   platformFee: string | number;

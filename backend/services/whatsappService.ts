@@ -31,13 +31,18 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
     });
 }
 
-function toJid(phoneOrJid: string): string {
+function buildJidCandidates(phoneOrJid: string): string[] {
     const trimmed = String(phoneOrJid || '').trim();
-    if (!trimmed) return '';
-    if (trimmed.includes('@')) return trimmed;
+    if (!trimmed) return [];
+    if (trimmed.includes('@')) return [trimmed];
     const digits = trimmed.replace(/\D/g, '');
+    if (!digits) return [];
     const normalized = digits.startsWith('0') && digits.length === 11 ? `234${digits.slice(1)}` : digits;
-    return `${normalized}@c.us`;
+    // Nigerian phone numbers are sent to @c.us. WhatsApp Web also delivers
+    // messages from opaque numeric @lid ids; stored ids can lose the suffix,
+    // so try @lid first for those and keep @c.us as a fallback.
+    if (/^234[789]\d{9}$/.test(normalized)) return [`${normalized}@c.us`];
+    return [`${digits}@lid`, `${normalized}@c.us`];
 }
 
 export class WhatsAppService {
@@ -117,41 +122,62 @@ export class WhatsAppService {
         buttons: Array<{ id: string; title: string }> = []
     ): Promise<{ messageId?: string; simulated?: boolean }> {
         if (wwebClient) {
-            try {
-                let jid = toJid(to);
-                if (!String(to).includes('@') && typeof wwebClient.getNumberId === 'function') {
-                    const resolved = await withTimeout(
-                        Promise.resolve(wwebClient.getNumberId(jid.replace('@c.us', ''))).catch(() => null),
-                        10000,
-                        'whatsapp-web.js getNumberId'
-                    );
-                    if (resolved?._serialized) {
-                        jid = resolved._serialized;
-                    }
-                }
-                let text = bodyText;
-                if (buttons.length > 0) {
-                    text += '\n\n' + buttons.map((b, i) => `${i + 1}. ${b.title}`).join('\n');
-                }
-                // Disable link previews: whatsapp-web.js can hang/fail inside
-                // WAWebLinkPreviewChatAction when sending messages that contain URLs.
-                const sent = await withTimeout(
-                    Promise.resolve(wwebClient.sendMessage(jid, text, { linkPreview: false })),
-                    WWEB_SEND_TIMEOUT_MS,
-                    'whatsapp-web.js sendMessage'
-                );
-                if (!sent) {
-                    logger.warn('whatsapp-web.js sendMessage returned no message', { to, jid });
-                }
-                return { messageId: sent?.id?._serialized };
-            } catch (error: any) {
-                logger.error('whatsapp-web.js send error', error, {
-                    to,
-                    error: error?.message,
-                    stack: error?.stack
-                });
-                return {};
+            let text = bodyText;
+            if (buttons.length > 0) {
+                text += '\n\n' + buttons.map((b, i) => `${i + 1}. ${b.title}`).join('\n');
             }
+            const candidates = buildJidCandidates(to);
+            let lastError: any = null;
+            for (const candidate of candidates) {
+                try {
+                    let jid = candidate;
+                    if (
+                        jid.endsWith('@c.us') &&
+                        !String(to).includes('@') &&
+                        typeof wwebClient.getNumberId === 'function'
+                    ) {
+                        try {
+                            const resolved = await withTimeout(
+                                Promise.resolve(wwebClient.getNumberId(jid.replace('@c.us', ''))).catch(() => null),
+                                10000,
+                                'whatsapp-web.js getNumberId'
+                            );
+                            if (resolved?._serialized) {
+                                jid = resolved._serialized;
+                            }
+                        } catch {
+                            // keep the @c.us candidate when lookup fails
+                        }
+                    }
+                    // Disable link previews: whatsapp-web.js can hang/fail inside
+                    // WAWebLinkPreviewChatAction when sending messages that contain URLs.
+                    const sent = await withTimeout(
+                        Promise.resolve(wwebClient.sendMessage(jid, text, { linkPreview: false })),
+                        WWEB_SEND_TIMEOUT_MS,
+                        'whatsapp-web.js sendMessage'
+                    );
+                    if (!sent) {
+                        logger.warn('whatsapp-web.js sendMessage returned no message', { to, jid });
+                        continue;
+                    }
+                    return { messageId: sent?.id?._serialized };
+                } catch (error: any) {
+                    lastError = error;
+                    logger.warn('whatsapp-web.js send attempt failed', {
+                        to,
+                        jid: candidate,
+                        error: error?.message
+                    });
+                }
+            }
+            if (lastError) {
+                logger.error('whatsapp-web.js send error', lastError, {
+                    to,
+                    error: lastError?.message,
+                    stack: lastError?.stack
+                });
+            }
+            return {};
         }
 
         const payload =

@@ -65,10 +65,14 @@ function mapStatus(status: EscrowStatus): DealStatus {
       return "Paid, held";
     case "DISPATCHED":
       return "Shipped";
+    case "RELEASE_PENDING":
+      return "Releasing";
     case "DISPUTED":
       return "Disputed";
     case "RELEASED":
       return "Released";
+    case "REFUND_PENDING":
+      return "Refund processing";
     case "REFUNDED":
       return "Refunded";
     case "EXPIRED":
@@ -100,7 +104,15 @@ function awaitingAction(deal: ApiEscrowDeal, role: DealRole): string | null {
 
 function fundedStepState(deal: ApiEscrowDeal): boolean {
   if (deal.settledAt) return true;
-  return ["SETTLED_LOCKED", "DISPATCHED", "RELEASED", "DISPUTED", "REFUNDED"].includes(deal.status);
+  return [
+    "SETTLED_LOCKED",
+    "DISPATCHED",
+    "RELEASE_PENDING",
+    "RELEASED",
+    "DISPUTED",
+    "REFUND_PENDING",
+    "REFUNDED",
+  ].includes(deal.status);
 }
 
 function buildTimeline(deal: ApiEscrowDeal, role: DealRole): TimelineStep[] {
@@ -150,6 +162,13 @@ function buildTimeline(deal: ApiEscrowDeal, role: DealRole): TimelineStep[] {
       time: formatTimestamp(deal.updatedAt),
       state: "done",
     });
+  } else if (deal.status === "REFUND_PENDING") {
+    steps.push({
+      title: "Refund processing",
+      subtitle: "Refund submitted; waiting for the processor to confirm the money returned",
+      time: formatTimestamp(deal.updatedAt),
+      state: "pending",
+    });
   } else if (deal.status === "CANCELLED") {
     steps.push({
       title: "Deal cancelled",
@@ -163,6 +182,13 @@ function buildTimeline(deal: ApiEscrowDeal, role: DealRole): TimelineStep[] {
       subtitle: "The payment account expired and no funds were taken",
       time: formatTimestamp(deal.updatedAt),
       state: "done",
+    });
+  } else if (deal.status === "RELEASE_PENDING") {
+    steps.push({
+      title: "Release approved",
+      subtitle: "The bank is confirming the transfer to the seller",
+      time: formatTimestamp(deal.releasedAt),
+      state: "pending",
     });
   } else {
     steps.push({
@@ -294,6 +320,10 @@ export function splitDeals(deals: Deal[]): { active: Deal[]; finished: Deal[] } 
 
 export function heldTotal(deals: Deal[]): number {
   return deals
-    .filter((deal) => ["SETTLED_LOCKED", "DISPATCHED", "DISPUTED"].includes(deal.backendStatus))
+    .filter((deal) =>
+      ["SETTLED_LOCKED", "DISPATCHED", "DISPUTED", "RELEASE_PENDING", "REFUND_PENDING"].includes(
+        deal.backendStatus,
+      ),
+    )
     .reduce((total, deal) => total + deal.totalAmount, 0);
 }

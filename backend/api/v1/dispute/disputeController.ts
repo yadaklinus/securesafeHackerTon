@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import prisma from '@/lib/prisma';
 import { DisputeProvider } from '@/services/disputeProvider';
+import { EscrowProvider } from '@/services/escrowProvider';
 import { ForensicsProvider } from '@/services/forensicsProvider';
 import { WhatsAppService } from '@/services/whatsappService';
 import { getDealParticipantRole, samePhone } from '@/lib/dealAccess';
@@ -219,40 +220,82 @@ export async function resolveDispute(req: Request, res: Response) {
     }
 
     try {
-        const result = await prisma.$transaction(async (tx) => {
-            const dispute = await tx.dispute.findUnique({ where: { id }, include: { deal: true } });
-            if (!dispute) throw new Error('Dispute not found.');
+        const dispute = await prisma.dispute.findUnique({ where: { id }, include: { deal: true } });
+        if (!dispute) throw new Error('Dispute not found.');
+        if (['RESOLVED_REFUND', 'RESOLVED_PAYOUT'].includes(dispute.status)) {
+            throw new Error('This dispute has already been resolved.');
+        }
+        if (!['DISPUTED', 'SETTLED_LOCKED', 'DISPATCHED'].includes(dispute.deal.status)) {
+            throw new Error(`Cannot resolve this dispute while the deal is ${dispute.deal.status}.`);
+        }
 
-            const nextDealStatus = parsed.data.outcome === 'RESOLVED_REFUND' ? 'REFUNDED' : 'RELEASED';
-            await tx.escrowDeal.update({
-                where: { id: dispute.dealId },
-                data: { status: nextDealStatus, disputeProofDeadline: null }
+        // The dispute decision authorizes the money movement; the deal only
+        // becomes RELEASED / REFUNDED after the processor confirms it.
+        let moneyAction: { type: 'PAYOUT' | 'REFUND'; status: string; amount?: number; receiptNumber?: string | null };
+        if (parsed.data.outcome === 'RESOLVED_PAYOUT') {
+            const release = await EscrowProvider.releaseForDispute(
+                dispute.deal.id,
+                parsed.data.resolutionNotes
+            );
+            if (!release) throw new Error('The deal is not in a releasable state.');
+            moneyAction = {
+                type: 'PAYOUT',
+                status: release.payout.status,
+                amount: release.sellerPayoutAmount,
+                receiptNumber: release.receiptNumber
+            };
+        } else {
+            const refund = await EscrowProvider.requestRefund(dispute.deal.reference, {
+                reason: parsed.data.resolutionNotes,
+                channel: 'DISPUTE',
+                allowedStatuses: ['DISPUTED', 'SETTLED_LOCKED', 'DISPATCHED']
             });
+            moneyAction = {
+                type: 'REFUND',
+                status: refund.refund.status,
+                amount: refund.refundAmount
+            };
+        }
 
-            const updatedDispute = await tx.dispute.update({
-                where: { id },
-                data: {
-                    status: parsed.data.outcome,
-                    resolutionNotes: parsed.data.resolutionNotes,
-                    resolvedAt: new Date()
-                }
-            });
+        const inFlight = ['PENDING', 'PROCESSING'].includes(moneyAction.status);
+        const needsReview = ['FAILED', 'BLOCKED', 'UNKNOWN'].includes(moneyAction.status);
+        const resolutionNotes = inFlight
+            ? `${parsed.data.resolutionNotes} (Money movement: ${moneyAction.type.toLowerCase()} ${moneyAction.status.toLowerCase()}; awaiting processor confirmation.)`
+            : needsReview
+            ? `${parsed.data.resolutionNotes} (Money movement: ${moneyAction.type.toLowerCase()} ${moneyAction.status.toLowerCase()}; manual review required before retrying.)`
+            : parsed.data.resolutionNotes;
 
-            return { updatedDispute, deal: dispute.deal };
+        const updatedDispute = await prisma.dispute.update({
+            where: { id },
+            data: {
+                status: parsed.data.outcome,
+                resolutionNotes,
+                resolvedAt: new Date()
+            }
         });
+
+        const updatedDeal = await prisma.escrowDeal.findUnique({ where: { id: dispute.dealId } });
 
         // If buyer proved fraud on a paid EscrowDeal (RESOLVED_REFUND), record a VERIFIED report
         if (parsed.data.outcome === 'RESOLVED_REFUND') {
             await ForensicsProvider.submitAntiSpamReport(
                 'PHONE',
-                result.deal.sellerPhone,
-                result.deal.buyerPhone,
-                `Verified dispute refund (${result.deal.orderTag}): ${parsed.data.resolutionNotes}`,
-                result.deal.id
+                dispute.deal.sellerPhone,
+                dispute.deal.buyerPhone,
+                `Verified dispute refund (${dispute.deal.orderTag}): ${parsed.data.resolutionNotes}`,
+                dispute.deal.id
             ).catch(() => null);
         }
 
-        return res.status(200).json({ status: 'OK', message: 'Dispute resolved.', data: result.updatedDispute });
+        return res.status(200).json({
+            status: 'OK',
+            message: inFlight
+                ? `Dispute resolved. ${moneyAction.type === 'REFUND' ? 'Refund' : 'Payout'} is ${moneyAction.status.toLowerCase()} with the payment processor.`
+                : needsReview
+                ? `Dispute resolved, but the ${moneyAction.type.toLowerCase()} did not complete and needs manual review.`
+                : 'Dispute resolved and money movement confirmed.',
+            data: { dispute: updatedDispute, deal: updatedDeal, moneyAction }
+        });
     } catch (error: any) {
         return res.status(400).json({ status: 'ERROR', message: error.message });
     }

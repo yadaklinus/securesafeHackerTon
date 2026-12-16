@@ -33,6 +33,9 @@ interface BoardOrder {
   riderArrivedAt: string | null;
   settledAt: string | null;
   releasedAt: string | null;
+  payoutStatus?: string | null;
+  payoutReceiptNumber?: string | null;
+  payoutCompletedAt?: string | null;
 }
 
 interface BoardData {
@@ -46,6 +49,7 @@ interface BoardData {
   columns: {
     paidReadyToPack: BoardOrder[];
     dispatched: BoardOrder[];
+    payoutPending?: BoardOrder[];
     settled: BoardOrder[];
   };
 }
@@ -112,16 +116,14 @@ export function VendorBoard({ token }: { token: string }) {
         setError(null);
       } catch (loadError) {
         if (!mountedRef.current) return;
-        // Keep the last good snapshot visible during a transient refresh failure.
-        if (!options?.silent || !board) setError(messageFrom(loadError));
+        // Background polling failures keep the last good snapshot on screen.
+        if (!options?.silent) setError(messageFrom(loadError));
       } finally {
         if (!mountedRef.current) return;
         setLoading(false);
         setRefreshing(false);
       }
     },
-    // board is intentionally excluded so the poller keeps its original callback.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [token],
   );
 
@@ -238,8 +240,12 @@ export function VendorBoard({ token }: { token: string }) {
   }
 
   const { vendor, columns } = board;
+  const payoutPending = columns.payoutPending ?? [];
   const totalOrders =
-    columns.paidReadyToPack.length + columns.dispatched.length + columns.settled.length;
+    columns.paidReadyToPack.length +
+    columns.dispatched.length +
+    payoutPending.length +
+    columns.settled.length;
 
   return (
     <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-16 pt-5 sm:px-6 sm:pt-8">
@@ -293,7 +299,7 @@ export function VendorBoard({ token }: { token: string }) {
           </div>
         </div>
 
-        <dl className="mt-5 grid grid-cols-3 gap-px overflow-hidden rounded-xl border border-edge-soft bg-edge-soft">
+        <dl className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-edge-soft bg-edge-soft sm:grid-cols-4">
           <div className="bg-surface-2 p-3.5">
             <dt className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-fg-faint">
               <Wallet className="h-3.5 w-3.5 text-accent" />
@@ -311,6 +317,13 @@ export function VendorBoard({ token }: { token: string }) {
             <dd className="mt-1 text-[22px] font-bold tabular-nums">
               {columns.dispatched.length}
             </dd>
+          </div>
+          <div className="bg-surface-2 p-3.5">
+            <dt className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-fg-faint">
+              <Clock3 className="h-3.5 w-3.5 text-accent" />
+              Payout
+            </dt>
+            <dd className="mt-1 text-[22px] font-bold tabular-nums">{payoutPending.length}</dd>
           </div>
           <div className="bg-surface-2 p-3.5">
             <dt className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-fg-faint">
@@ -382,7 +395,7 @@ export function VendorBoard({ token }: { token: string }) {
         </div>
       ) : null}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+      <div className="mt-4 grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
         <section className="rounded-2xl border border-edge bg-surface p-4" aria-labelledby="paid-column">
           <div className="mb-3 flex items-center justify-between border-b border-edge-soft pb-3">
             <h2 id="paid-column" className="flex items-center gap-2 text-[13px] font-bold">
@@ -436,6 +449,30 @@ export function VendorBoard({ token }: { token: string }) {
               ))
             ) : (
               <EmptyColumn text="Nothing is out for delivery right now." />
+            )}
+          </div>
+        </section>
+
+        <section
+          className="rounded-2xl border border-edge bg-surface p-4"
+          aria-labelledby="payout-column"
+        >
+          <div className="mb-3 flex items-center justify-between border-b border-edge-soft pb-3">
+            <h2 id="payout-column" className="flex items-center gap-2 text-[13px] font-bold">
+              <Clock3 className="h-4 w-4 text-accent" />
+              Payout processing
+            </h2>
+            <span className="rounded-full border border-edge bg-surface-2 px-2 py-0.5 text-[11px] font-bold tabular-nums text-fg-muted">
+              {payoutPending.length}
+            </span>
+          </div>
+          <div className="space-y-3">
+            {payoutPending.length ? (
+              payoutPending.map((order) => (
+                <OrderCard key={order.id} order={order} action="none" busy={false} />
+              ))
+            ) : (
+              <EmptyColumn text="Payouts waiting for bank confirmation appear here." />
             )}
           </div>
         </section>
@@ -516,7 +553,7 @@ function OrderCard({
           <Package className="h-3.5 w-3.5" />
           Buyer: {order.buyerPhone}
         </span>
-        {deadline && order.status !== "RELEASED" ? (
+        {deadline && order.status !== "RELEASED" && order.status !== "RELEASE_PENDING" ? (
           <span className="inline-flex items-center gap-1 text-fg-faint">
             <Clock3 className="h-3.5 w-3.5" />
             Auto-release {deadline}
@@ -560,7 +597,13 @@ function OrderCard({
       {action === "none" ? (
         <p className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-accent/25 bg-accent/10 px-2.5 py-1.5 text-[12px] font-semibold text-accent">
           <CheckCircle2 className="h-3.5 w-3.5" />
-          {order.status === "RELEASED" ? "Released to your bank" : "Settled"}
+          {order.status === "RELEASED"
+            ? "Released to your bank"
+            : order.status === "RELEASE_PENDING"
+              ? order.payoutStatus === "FAILED" || order.payoutStatus === "BLOCKED"
+                ? "Payout needs attention — contact support"
+                : "Payout processing — awaiting bank confirmation"
+              : "Settled"}
         </p>
       ) : null}
     </article>

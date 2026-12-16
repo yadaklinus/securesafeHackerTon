@@ -278,21 +278,35 @@ export async function releaseEscrow(req: Request, res: Response) {
         const result = await EscrowProvider.releaseWithPin(reference, parsed.data.pin);
         const sellerPayoutAmount =
             Number(result.deal.itemAmount) + Number(result.deal.deliveryFee);
+        const payoutStatus = result.payout.status;
+
+        const buyerMessage =
+            payoutStatus === 'SUCCESS'
+                ? `✅ *${deal.orderTag} confirmed.* ₦${sellerPayoutAmount.toLocaleString()} has been released to the seller.\nReceipt: ${result.receiptNumber}`
+                : payoutStatus === 'PENDING' || payoutStatus === 'PROCESSING'
+                ? `✅ *${deal.orderTag} confirmed.* Release approved. ₦${sellerPayoutAmount.toLocaleString()} is being transferred to the seller; you will be notified when the bank confirms it.\nReceipt: ${result.receiptNumber}`
+                : `⚠️ *${deal.orderTag} confirmed*, but the seller payout could not be sent yet. Our team will review it. Receipt: ${result.receiptNumber}`;
+
+        const sellerMessage =
+            payoutStatus === 'SUCCESS'
+                ? `💰 *${deal.orderTag} payout sent!* ₦${sellerPayoutAmount.toLocaleString()} has been sent to your payout account.`
+                : payoutStatus === 'PENDING' || payoutStatus === 'PROCESSING'
+                ? `⏳ *${deal.orderTag} release approved.* ₦${sellerPayoutAmount.toLocaleString()} is being transferred to your payout account. You will be notified when the bank confirms it.`
+                : `⚠️ *${deal.orderTag} release approved*, but the payout could not be sent. Please check your payout bank details or contact support.`;
 
         await Promise.allSettled([
-            WhatsAppService.sendInteractiveCard(
-                deal.buyerPhone,
-                `✅ *${deal.orderTag} confirmed.* ₦${sellerPayoutAmount.toLocaleString()} has been released to the seller.\nReceipt: ${result.receiptNumber}`
-            ),
-            WhatsAppService.sendInteractiveCard(
-                deal.sellerPhone,
-                `💰 *${deal.orderTag} released!* ₦${sellerPayoutAmount.toLocaleString()} is on its way to your payout account.`
-            )
+            WhatsAppService.sendInteractiveCard(deal.buyerPhone, buyerMessage),
+            WhatsAppService.sendInteractiveCard(deal.sellerPhone, sellerMessage)
         ]);
 
         return res.status(200).json({
             status: 'OK',
-            message: 'Funds released to seller.',
+            message:
+                payoutStatus === 'SUCCESS'
+                    ? 'Funds released to seller.'
+                    : payoutStatus === 'PENDING' || payoutStatus === 'PROCESSING'
+                    ? 'Release approved. The seller payout is being processed by the bank.'
+                    : 'Release approved, but the seller payout needs attention.',
             data: { ...result, sellerPayoutAmount }
         });
     } catch (error: any) {

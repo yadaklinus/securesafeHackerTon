@@ -9,8 +9,10 @@ export type DealStatus =
   | "Awaiting payment"
   | "Paid, held"
   | "Shipped"
+  | "Releasing"
   | "Disputed"
   | "Released"
+  | "Refund processing"
   | "Refunded"
   | "Expired"
   | "Cancelled";
@@ -22,8 +24,10 @@ export type EscrowStatus =
   | "PARTIALLY_FUNDED"
   | "SETTLED_LOCKED"
   | "DISPATCHED"
+  | "RELEASE_PENDING"
   | "RELEASED"
   | "DISPUTED"
+  | "REFUND_PENDING"
   | "REFUNDED"
   | "EXPIRED"
   | "CANCELLED";

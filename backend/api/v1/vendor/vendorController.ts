@@ -141,13 +141,17 @@ export async function getMagicOrderBoard(req: Request, res: Response) {
                 dispatchedAt: true,
                 riderArrivedAt: true,
                 settledAt: true,
-                releasedAt: true
+                releasedAt: true,
+                payoutStatus: true,
+                payoutReceiptNumber: true,
+                payoutCompletedAt: true
             }
         });
 
         const columns = {
             paidReadyToPack: deals.filter(d => d.status === 'SETTLED_LOCKED'),
             dispatched: deals.filter(d => d.status === 'DISPATCHED'),
+            payoutPending: deals.filter(d => d.status === 'RELEASE_PENDING'),
             settled: deals.filter(d => d.status === 'RELEASED')
         };
 
