@@ -10,6 +10,7 @@ import {
 } from '@/services/paymentProvider';
 import { enqueueWhatsAppEvent } from '@/services/whatsappQueue';
 import { WhatsAppService } from '@/services/whatsappService';
+import { notifyVendorPaymentReceived } from '@/services/orderNotificationService';
 
 interface WebhookResult {
     httpStatus: number;
@@ -472,11 +473,7 @@ async function handleCollectionWebhook(
                         ? `Payment Verified for ${settledDeal.orderTag} (${settledDeal.itemTitle}).\nUse your personal 4-digit release PIN after inspecting the item. Reply \`set pin\` if you need to change it. Never share it with the seller.`
                         : `Payment Verified for ${settledDeal.orderTag} (${settledDeal.itemTitle}).\nYour secret 4-digit Release PIN is: ${releasePinToSend}\nShare this PIN ONLY after inspecting your item.`
                 ),
-                WhatsAppService.sendInteractiveCard(
-                    settledDeal.sellerPhone,
-                    `${settledDeal.orderTag} | PAID (NGN ${Number(settledDeal.itemAmount).toLocaleString()})\nBuyer: ${settledDeal.buyerPhone}\nItem: ${settledDeal.itemTitle}\nFunds Verified & Locked — Safe to Dispatch.`,
-                    [{ id: `DISPATCH_${settledDeal.reference}`, title: `Mark ${settledDeal.orderTag} Sent` }]
-                ),
+                notifyVendorPaymentReceived(settledDeal),
                 ...(outcome.overpayment > 0
                     ? [
                           WhatsAppService.sendInteractiveCard(

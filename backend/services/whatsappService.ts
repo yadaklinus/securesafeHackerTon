@@ -80,6 +80,20 @@ export class WhatsAppService {
     }
 
     /**
+     * Whether a Meta-approved seller onboarding template is fully configured.
+     * When it is not, the WhatsApp interactive card carries the onboarding link.
+     */
+    static hasSellerOnboardingTemplate(): boolean {
+        const templateName = process.env.WHATSAPP_SELLER_INVITE_TEMPLATE;
+        return Boolean(
+            templateName &&
+                this.accessToken &&
+                this.phoneNumberId &&
+                !this.accessToken.includes('your_')
+        );
+    }
+
+    /**
      * Send a message via whatsapp-web.js (primary) or Meta Cloud API (fallback)
      */
     static async sendSellerOnboardingTemplate(

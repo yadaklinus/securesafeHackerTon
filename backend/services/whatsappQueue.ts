@@ -4,11 +4,13 @@ import prisma from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { generateRef } from '@/lib/crypto';
 import { buildWebUrl, createLoginLink, LOGIN_LINK_TTL_MINUTES, phoneVariants } from '@/lib/magicLink';
+import { acquireIdempotencyLock } from '@/lib/redis';
 import { ForensicsProvider } from '@/services/forensicsProvider';
 import { EscrowProvider } from '@/services/escrowProvider';
 import { DisputeProvider } from '@/services/disputeProvider';
 import { VendorProvider } from '@/services/vendorProvider';
 import { WhatsAppService, ListSection } from '@/services/whatsappService';
+import { notifyVendorOrderReceived } from '@/services/orderNotificationService';
 import {
     getBotSession,
     setBotSession,
@@ -97,6 +99,43 @@ export async function enqueueWhatsAppEvent(payload: any): Promise<void> {
         logger.warn('Redis/BullMQ unavailable; processing WhatsApp event inline', { error: error.message });
         await processWhatsAppPayload(payload);
     }
+}
+
+const recentInboundMessageIds = new Map<string, number>();
+const INBOUND_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * WhatsApp (and Meta webhook retries) can deliver the same inbound message
+ * more than once. Claim each message id once so a retry cannot open duplicate
+ * orders or spam vendors with repeated order alerts.
+ */
+async function claimInboundMessage(messageId: string): Promise<boolean> {
+    const id = messageId.trim();
+    if (!id) return true;
+
+    const now = Date.now();
+    const seenAt = recentInboundMessageIds.get(id);
+    if (seenAt && now - seenAt < INBOUND_MESSAGE_TTL_MS) return false;
+
+    recentInboundMessageIds.set(id, now);
+    if (recentInboundMessageIds.size > 5000) {
+        for (const [key, timestamp] of recentInboundMessageIds) {
+            if (now - timestamp >= INBOUND_MESSAGE_TTL_MS) recentInboundMessageIds.delete(key);
+        }
+        while (recentInboundMessageIds.size > 5000) {
+            const oldest = recentInboundMessageIds.keys().next().value;
+            if (oldest === undefined) break;
+            recentInboundMessageIds.delete(oldest);
+        }
+    }
+
+    try {
+        const acquired = await acquireIdempotencyLock(`wa_inbound:${id}`, 86400);
+        if (!acquired) return false;
+    } catch {
+        // The in-memory guard above still protects this process when Redis is down.
+    }
+    return true;
 }
 
 async function buildPinSetupLink(phone: string): Promise<string> {
@@ -406,26 +445,30 @@ async function createAndNotifyEscrow(
             `Waiting for the seller to confirm the price & availability. As soon as they accept, we'll send your Single-Use Payment Account.`
     );
 
-    const sellerAlert = await WhatsAppService.sendInteractiveCard(
-        sellerPhone,
-        `🔔 *${created.orderTag} | PRICE CONFIRMATION*\n` +
-            `Item: *${itemTitle}*\n` +
-            `Buyer (${normBuyerPhone}) wants to pay: *₦${itemAmount.toLocaleString()}*\n\n` +
-            `Swipe-reply to this message:\n` +
-            `• *accept* — confirm ₦${itemAmount.toLocaleString()} & send buyer payment account\n` +
-            `• Or reply \`PRICE 45000\` to counter-offer\n` +
-            `• *decline* — cancel this order` +
-            (vendorByHandle ? '' : `\n\n💡 New seller? Reply *3* first to link your payout bank account.`)
-    );
+    let sellerAlert: { messageId?: string; simulated?: boolean } | null = null;
+    if (WhatsAppService.hasSellerOnboardingTemplate()) {
+        // Meta business-initiated template is the single alert for new sellers.
+        await WhatsAppService.sendSellerOnboardingTemplate(
+            sellerPhone,
+            normBuyerPhone,
+            itemTitle,
+            itemAmount
+        ).catch(() => null);
+    } else {
+        sellerAlert = await WhatsAppService.sendInteractiveCard(
+            sellerPhone,
+            `🛎️ *New Order Received: ${created.orderTag} | PRICE CONFIRMATION*\n` +
+                `Item: *${itemTitle}*\n` +
+                `Buyer (${normBuyerPhone}) wants to pay: *₦${itemAmount.toLocaleString()}*\n\n` +
+                `Swipe-reply to this message:\n` +
+                `• *accept* — confirm ₦${itemAmount.toLocaleString()} & send buyer payment account\n` +
+                `• Or reply \`PRICE 45000\` to counter-offer\n` +
+                `• *decline* — cancel this order\n\n` +
+                `💡 New seller? Reply *3* or tap to link your payout bank in 30s:\n${VendorProvider.buildSellerOnboardingLink()}`
+        ).catch(() => null);
+    }
 
-    await WhatsAppService.sendSellerOnboardingTemplate(
-        sellerPhone,
-        normBuyerPhone,
-        itemTitle,
-        itemAmount
-    );
-
-    if (sellerAlert.messageId) {
+    if (sellerAlert?.messageId) {
         await prisma.escrowDeal.update({
             where: { id: created.id },
             data: { whatsappContextId: sellerAlert.messageId }
@@ -492,9 +535,12 @@ async function finalizeAndSendPaymentAccount(
     );
 
     if (sellerReplyTo && !sameRecipient(sellerReplyTo, buyerTarget)) {
-        await WhatsAppService.sendInteractiveCard(
-            sellerReplyTo,
-            `✅ *${provisioned.orderTag}* confirmed at ₦${Number(provisioned.itemAmount).toLocaleString()}. Payment account sent to buyer.`
+        await notifyVendorOrderReceived(
+            {
+                ...provisioned,
+                sellerPhone: provisioned.sellerPhone || sellerReplyTo
+            },
+            sellerReplyTo
         );
     }
 }
@@ -594,6 +640,11 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 const userKey = waId || from || replyTo;
                 const senderVariants = collectSenderVariants(from, waId);
                 const contextId = msg.context?.id as string | undefined;
+                const inboundMessageId = String(msg.id?._serialized || msg.id || '').trim();
+                if (inboundMessageId && !(await claimInboundMessage(inboundMessageId))) {
+                    logger.info('Skipping duplicate inbound WhatsApp message', { messageId: inboundMessageId });
+                    continue;
+                }
                 const interactiveId = msg.interactive?.button_reply?.id || msg.interactive?.list_reply?.id || '';
                 const textBody: string = (msg.text?.body || interactiveId || '').trim();
 

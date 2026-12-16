@@ -23,17 +23,17 @@ if (!process.env.SMOKE_DATABASE_URL) {
     process.exit(1);
 }
 
-function searchPathOf(url) {
+function smokeSchemaOf(url) {
     try {
-        return new URL(url).searchParams.get('options') || '';
+        return new URL(url).searchParams.get('schema') || '';
     } catch {
         return '';
     }
 }
 
-if (!searchPathOf(process.env.SMOKE_DATABASE_URL).includes(`search_path=${smokeSchema}`)) {
+if (smokeSchemaOf(process.env.SMOKE_DATABASE_URL) !== smokeSchema) {
     console.error(
-        `SMOKE_DATABASE_URL must set options=-c search_path=${smokeSchema} (direct Neon host, not the pooler).`
+        `SMOKE_DATABASE_URL must set ?schema=${smokeSchema} (direct Neon host, not the pooler).`
     );
     process.exit(1);
 }
@@ -57,12 +57,20 @@ redis.releaseIdempotencyLock = async () => {};
 const { ingestPaymentWebhook } = require('../dist/api/v1/webhook/webhookController');
 const { WhatsAppService } = require('../dist/services/whatsappService');
 const { verifyPaymentSignature } = require('../dist/middleware/webhookSecurity');
+const {
+    notifyVendorOrderReceived,
+    notifyVendorPaymentReceived
+} = require('../dist/services/orderNotificationService');
 
 // ---------------------------------------------------------------------------
 // Mocked external processor + WhatsApp
 // ---------------------------------------------------------------------------
 
-WhatsAppService.sendInteractiveCard = async () => ({ messageId: 'smoke-message' });
+const sentWhatsApp = [];
+WhatsAppService.sendInteractiveCard = async (to, body, buttons = []) => {
+    sentWhatsApp.push({ to, body, buttons });
+    return { messageId: `smoke-${sentWhatsApp.length}` };
+};
 
 Object.defineProperty(PaymentProvider, 'activeProvider', {
     configurable: true,
@@ -296,6 +304,9 @@ async function cleanup() {
         await prisma.escrowDeal.deleteMany({ where: { id: { in: ids } } });
     }
     await prisma.user.deleteMany({ where: { username: { startsWith: 'smoke_' } } });
+    await prisma.$executeRawUnsafe(
+        `DELETE FROM "WebhookLog" WHERE payload::text LIKE '%ESC-SMOKE-%'`
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -343,6 +354,11 @@ async function run() {
         assert.equal(current.status, 'SETTLED_LOCKED');
         assert.equal(Number(current.amountFunded), 1100);
         assert.ok(current.releasePinHash);
+        const orderReceivedNotices = sentWhatsApp.filter(
+            (message) => message.to === sellerPhone && message.body.includes('Order Received & Paid')
+        );
+        assert.equal(orderReceivedNotices.length, 1);
+        assert.ok(current.metadata.vendorPaymentNotifiedAt);
         console.log('PASS: balance settles at exact total and issues release PIN hash');
 
         result = await callWebhook('FLUTTERWAVE', {
@@ -352,7 +368,33 @@ async function run() {
         assert.equal(result.body.status, 'DUPLICATE_IGNORED');
         current = await prisma.escrowDeal.findUnique({ where: { id: deal.id } });
         assert.equal(Number(current.amountFunded), 1100);
-        console.log('PASS: duplicate settled webhook is ignored');
+        const duplicateNotices = sentWhatsApp.filter(
+            (message) => message.to === sellerPhone && message.body.includes('Order Received & Paid')
+        );
+        assert.equal(duplicateNotices.length, 1);
+        const resent = await notifyVendorPaymentReceived(current);
+        assert.equal(resent, false);
+        const afterRetryNotices = sentWhatsApp.filter(
+            (message) => message.to === sellerPhone && message.body.includes('Order Received & Paid')
+        );
+        assert.equal(afterRetryNotices.length, 1);
+        console.log('PASS: duplicate settled webhook is ignored and vendor alert is sent once');
+    }
+
+    // 1b. Vendor order-received notification is idempotent per deal.
+    {
+        const deal = await createDeal({ buyerId: buyer.id, sellerId: seller.id });
+        const first = await notifyVendorOrderReceived(deal);
+        const second = await notifyVendorOrderReceived(deal);
+        assert.equal(first, true);
+        assert.equal(second, false);
+        const current = await prisma.escrowDeal.findUnique({ where: { id: deal.id } });
+        assert.ok(current.metadata.vendorOrderNotifiedAt);
+        const notices = sentWhatsApp.filter(
+            (message) => message.to === sellerPhone && message.body.includes(`New Order Received: ${deal.orderTag}`)
+        );
+        assert.equal(notices.length, 1);
+        console.log('PASS: vendor order-received notification is not spammed');
     }
 
     // 2. Overpayment is capped; excess is flagged, not credited to escrow.

@@ -115,6 +115,7 @@ export function startWhatsAppWebClient(): Client {
                                 value: {
                                     messages: [
                                         {
+                                            id: message.id?._serialized || message.id,
                                             from,
                                             waId,
                                             replyJid: rawJid,

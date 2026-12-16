@@ -5,6 +5,7 @@ import { generateRef } from '@/lib/crypto';
 import { EscrowProvider } from '@/services/escrowProvider';
 import { ForensicsProvider } from '@/services/forensicsProvider';
 import { WhatsAppService } from '@/services/whatsappService';
+import { notifyVendorOrderReceived } from '@/services/orderNotificationService';
 import { normalizePhone, phoneVariants } from '@/lib/magicLink';
 import { getDealParticipantRole } from '@/lib/dealAccess';
 
@@ -167,7 +168,7 @@ export async function createEscrow(req: Request, res: Response) {
 
         const sellerAlert = await WhatsAppService.sendInteractiveCard(
             deal.sellerPhone,
-            `🔔 *${deal.orderTag} | PRICE CONFIRMATION*\n` +
+            `🛎️ *New Order Received: ${deal.orderTag} | PRICE CONFIRMATION*\n` +
                 `Item: *${itemTitle}*\n` +
                 `Buyer (${buyerPhone}) wants to pay: *₦${itemAmount.toLocaleString()}*\n\n` +
                 `Swipe-reply to this message:\n` +
@@ -215,10 +216,7 @@ async function sendPaymentAccountMessages(provisioned: any) {
                 `✅ Works from any Nigerian bank app or USSD.\n` +
                 `⏳ We'll notify the seller automatically once bank settlement confirms.`
         ),
-        WhatsAppService.sendInteractiveCard(
-            provisioned.sellerPhone,
-            `✅ *${provisioned.orderTag}* confirmed at ₦${Number(provisioned.itemAmount).toLocaleString()}. Payment account sent to buyer.`
-        )
+        notifyVendorOrderReceived(provisioned)
     ]);
 }
 
