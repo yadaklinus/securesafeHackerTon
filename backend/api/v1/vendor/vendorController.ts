@@ -168,8 +168,13 @@ export async function getMagicOrderBoard(req: Request, res: Response) {
                 columns
             }
         });
-    } catch {
-        return res.status(500).json({ status: 'ERROR', message: 'Failed to load order board.' });
+    } catch (error: any) {
+        console.error('[Vendor Board Error]:', error);
+        return res.status(500).json({
+            status: 'ERROR',
+            message: 'Failed to load order board.',
+            detail: typeof error?.message === 'string' ? error.message.slice(0, 400) : undefined
+        });
     }
 }
 
