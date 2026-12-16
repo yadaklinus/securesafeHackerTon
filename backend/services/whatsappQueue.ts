@@ -118,6 +118,17 @@ async function sendMainMenu(replyTo: string, userKey: string) {
     await WhatsAppService.sendInteractiveCard(replyTo, MAIN_MENU_TEXT);
 }
 
+async function startNewUserOnboarding(replyTo: string, userKey: string) {
+    await setBotSession(userKey, 'ONBOARD_NAME', {});
+    await WhatsAppService.sendInteractiveCard(
+        replyTo,
+        `👋 *Welcome to SecureShip!*\n\n` +
+            `Let's set up your account in 30 seconds.\n` +
+            `What is your *Business Name* (or your full name)?\n\n` +
+            `_(Reply *0* to cancel and see the main menu.)_`
+    );
+}
+
 function buyerReleaseMessage(orderTag: string, status: string, receiptNumber?: string | null): string {
     const receipt = receiptNumber ? `\nNRS Receipt: ${receiptNumber}` : '';
     if (status === 'SUCCESS') {
@@ -168,6 +179,33 @@ async function findVendorBySender(from: string, waId?: string) {
         },
         include: { user: { select: { username: true } } }
     });
+}
+
+async function isNewSender(from: string, waId?: string): Promise<boolean> {
+    const variants = collectSenderVariants(from, waId);
+    if (!variants.length) return true;
+    const [user, pastDeal] = await Promise.all([
+        prisma.user.findFirst({
+            where: {
+                OR: [
+                    { phone: { in: variants } },
+                    { whatsappId: { in: variants } }
+                ]
+            },
+            select: { id: true }
+        }),
+        prisma.escrowDeal.findFirst({
+            where: {
+                OR: [
+                    { buyerPhone: { in: variants } },
+                    { sellerPhone: { in: variants } }
+                ]
+            },
+            select: { id: true }
+        })
+    ]);
+    if (user || pastDeal) return false;
+    return !(await findVendorBySender(from, waId));
 }
 
 async function handleOrdersMenu(phone: string, replyTo: string, userKey: string, waId?: string) {
@@ -560,9 +598,20 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 const textBody: string = (msg.text?.body || interactiveId || '').trim();
 
                 try {
+                const session = await getBotSession(userKey);
+
                 // 0. Global Reset / Menu Commands
-                if (/^(menu|hi|hello|hey|start|cancel|back|0)$/i.test(textBody)) {
+                if (/^(menu|cancel|back|0)$/i.test(textBody)) {
                     await sendMainMenu(replyTo, userKey);
+                    continue;
+                }
+
+                if (/^(hi|hello|hey|start)$/i.test(textBody)) {
+                    if (session.step === 'IDLE' && (await isNewSender(from, waId))) {
+                        await startNewUserOnboarding(replyTo, userKey);
+                    } else {
+                        await sendMainMenu(replyTo, userKey);
+                    }
                     continue;
                 }
 
@@ -833,8 +882,6 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                 }
 
                 // 8. Active Session Step Handler (Guided Sharp Onboarding, Buying, Product Links, Numbered Menu)
-                const session = await getBotSession(userKey);
-
                 if (session.step === 'MENU_LIST' && /^\d+$/.test(textBody)) {
                     const idx = Number(textBody) - 1;
                     const actionId = session.data?.actionMap?.[idx];
@@ -1327,7 +1374,13 @@ export async function processWhatsAppPayload(payload: any): Promise<void> {
                     continue;
                 }
 
-                // 11. Default Main Menu
+                // 11. New sender fallback: start quick onboarding instead of a generic menu
+                if (session.step === 'IDLE' && (await isNewSender(from, waId))) {
+                    await startNewUserOnboarding(replyTo, userKey);
+                    continue;
+                }
+
+                // 11b. Default Main Menu
                 await sendMainMenu(replyTo, userKey);
                 } catch (error: any) {
                     logger.error('WhatsApp message processing failed', error, {
