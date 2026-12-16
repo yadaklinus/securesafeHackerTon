@@ -78,6 +78,7 @@ export class VendorProvider {
                 accountNumber: payload.accountNumber,
                 resolvedAccountName: resolved.accountName,
                 transferRecipientCode: recipientCode,
+                magicBoardToken,
                 accountRotationCount: accountChanged ? { increment: 1 } : undefined
             }
         });

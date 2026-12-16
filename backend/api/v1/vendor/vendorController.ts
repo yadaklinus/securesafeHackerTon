@@ -123,7 +123,7 @@ export async function getMagicOrderBoard(req: Request, res: Response) {
             return res.status(404).json({ status: 'ERROR', message: 'Invalid or expired magic board link.' });
         }
 
-        const deals = await prisma.escrowDeal.findMany({
+        const baseDeals = await prisma.escrowDeal.findMany({
             where: { sellerPhone: vendor.phone },
             orderBy: { createdAt: 'desc' },
             take: 100,
@@ -141,12 +141,45 @@ export async function getMagicOrderBoard(req: Request, res: Response) {
                 dispatchedAt: true,
                 riderArrivedAt: true,
                 settledAt: true,
-                releasedAt: true,
-                payoutStatus: true,
-                payoutReceiptNumber: true,
-                payoutCompletedAt: true
+                releasedAt: true
             }
         });
+
+        // Load payout lifecycle details separately so the board still renders
+        // if the running Prisma client has not been regenerated for the latest
+        // schema yet.
+        let payoutById = new Map<string, {
+            payoutStatus: string | null;
+            payoutReceiptNumber: string | null;
+            payoutCompletedAt: Date | null;
+        }>();
+        if (baseDeals.length > 0) {
+            try {
+                const payoutRows = await prisma.escrowDeal.findMany({
+                    where: { id: { in: baseDeals.map(deal => deal.id) } },
+                    select: {
+                        id: true,
+                        payoutStatus: true,
+                        payoutReceiptNumber: true,
+                        payoutCompletedAt: true
+                    }
+                });
+                payoutById = new Map(payoutRows.map(row => [row.id, {
+                    payoutStatus: row.payoutStatus ?? null,
+                    payoutReceiptNumber: row.payoutReceiptNumber ?? null,
+                    payoutCompletedAt: row.payoutCompletedAt ?? null
+                }]));
+            } catch (error) {
+                console.error('[Vendor Board] Payout details unavailable:', error);
+            }
+        }
+
+        const deals = baseDeals.map(deal => ({
+            ...deal,
+            payoutStatus: payoutById.get(deal.id)?.payoutStatus ?? null,
+            payoutReceiptNumber: payoutById.get(deal.id)?.payoutReceiptNumber ?? null,
+            payoutCompletedAt: payoutById.get(deal.id)?.payoutCompletedAt ?? null
+        }));
 
         const columns = {
             paidReadyToPack: deals.filter(d => d.status === 'SETTLED_LOCKED'),
@@ -170,11 +203,7 @@ export async function getMagicOrderBoard(req: Request, res: Response) {
         });
     } catch (error: any) {
         console.error('[Vendor Board Error]:', error);
-        return res.status(500).json({
-            status: 'ERROR',
-            message: 'Failed to load order board.',
-            detail: typeof error?.message === 'string' ? error.message.slice(0, 400) : undefined
-        });
+        return res.status(500).json({ status: 'ERROR', message: 'Failed to load order board.' });
     }
 }
 
